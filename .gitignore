@@ -29,3 +29,6 @@ logs/
 
 # local Claude Code config
 .claude/
+
+# internal research and planning notes
+docs/research/

@@ -2,8 +2,9 @@
 
 ## Reporting a problem
 
-Do not open a public issue for a security problem. Write to
-SECURITY_CONTACT instead, with:
+Do not open a public issue for a security problem. Report it privately through
+[GitHub Security Advisories](https://github.com/stdevMac/plughive/security/advisories/new)
+or by email to `marcosmaceowork@gmail.com` with:
 
 - what you found and where (file, route or tool),
 - how to reproduce it,

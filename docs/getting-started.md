@@ -20,28 +20,36 @@ only: the daemon starts and the tools that need it say so when called.
 From a source checkout, use `node dist/src/cli.js` in place of `plughive`
 after `pnpm build`, or `pnpm dev` to run the daemon from source.
 
-## 2. Start the daemon
+## 2. Set up and start the daemon
 
 ```sh
-plughive start
+npx plughive
 ```
 
-`start` is also the default, so `plughive` alone does the same. It prints:
+Running `plughive` (or `plughive up`) with no subcommand walks through first-run setup: it offers to connect installed MCP clients on your computer, starts the daemon in the background (with optional start-at-login), opens the signed-in dashboard in your browser, and returns your terminal right away. If the daemon is already running, it opens the dashboard immediately.
 
-```
-plughive on http://127.0.0.1:7777
-```
-
-and, on a terminal, a dashboard sign-in link. Options:
+Useful options for `plughive` / `plughive up`:
 
 | Option | What it does |
 | --- | --- |
 | `--port N` | Listen on another port (same as `PLUGHIVE_PORT`). |
 | `--host H` | Bind another address. Anything but loopback needs `PLUGHIVE_ACCESS_KEY`. |
 | `--home DIR` | Keep state in another folder (same as `PLUGHIVE_HOME`). |
-| `--open` | Open the dashboard once the daemon listens. |
+| `-y, --yes` | Accept setup defaults without prompting (connect clients, login service). |
+| `-f, --foreground` | Run the daemon in the foreground instead of the background. |
+| `--no-open` | Skip opening the dashboard in the browser. |
+| `--no-connect` | Skip detecting and connecting MCP clients. |
+| `--no-service` | Skip installing the OS login service (still runs in background). |
 
-The daemon runs in the foreground. Stop it with Ctrl-C.
+Manage the background daemon with `plughive status`, `plughive dashboard`, `plughive stop`, `plughive restart`, `plughive logs`, and `plughive init` (to re-run setup).
+
+To run in the foreground explicitly (for Docker, systemd, launchd or debugging):
+
+```sh
+plughive start
+```
+
+Pass `--background` (`-d`) to detach `plughive start`, or `--open` to open the dashboard once it listens. Stop a foreground daemon with Ctrl-C.
 
 The CLI does not read a `.env` file. Export the variables, or run
 `node --env-file=.env dist/src/cli.js start`. The daemon itself
@@ -133,15 +141,19 @@ The image runs the daemon on `0.0.0.0` inside the container, so it needs an
 access key. In a checkout of the repository:
 
 ```sh
-[ -e .env ] || printf 'PLUGHIVE_ACCESS_KEY=%s\nPLUGHIVE_ADMIN_TOKEN=%s\nPLUGHIVE_SECRETS_PASSPHRASE=%s\n' \
-  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+mkdir -p secrets && chmod 700 secrets
+for f in access_key admin_token secrets_passphrase; do
+  [ -e "secrets/$f" ] || (umask 077; openssl rand -hex 32 > "secrets/$f")
+done
 docker compose up -d --build
 docker compose exec plughive plughive dashboard --print
 ```
 
 The port is published on `127.0.0.1:7777` only. State is in the
 `plughive-data` volume. Saved keys go to an encrypted `secrets.json` there.
-Clients must send `Authorization: Bearer <PLUGHIVE_ACCESS_KEY>`.
+Clients must send `Authorization: Bearer <access key>` (the value in
+`secrets/access_key`). On Linux, make sure uid 1000 can read the secret files
+(`sudo chown 1000 secrets/* && sudo chmod 400 secrets/*`).
 
 To include Chromium for `screenshot_url`, build with
 `docker build -t plughive --build-arg WITH_CHROMIUM=1 .` or set

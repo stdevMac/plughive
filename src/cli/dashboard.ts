@@ -7,7 +7,7 @@
 import { resolve } from "node:path";
 import { dashboardUrl, loadOrCreateAdminToken } from "../lib/admin-token.js";
 import { daemonTarget, daemonUp } from "./api.js";
-import { CliError, type CliIo, EXIT_OK, parse } from "./args.js";
+import { CliError, type CliIo, EXIT_OK, parse, parsePort } from "./args.js";
 import { openInBrowser } from "./open.js";
 
 export const DASHBOARD_HELP = `Usage: plughive dashboard [options]
@@ -16,6 +16,7 @@ Open the dashboard of the local daemon, signed in.
 
 Options:
   --print       print the sign-in link instead of opening a browser
+  --port N      port of the daemon (PLUGHIVE_PORT, default 7777)
   --home DIR    data directory of the daemon (PLUGHIVE_HOME)
   -h, --help    show this help
 
@@ -25,6 +26,7 @@ it can administer the daemon.`;
 export async function runDashboard(argv: string[], io: CliIo): Promise<number> {
   const { values } = parse("dashboard", argv, {
     print: { type: "boolean" },
+    port: { type: "string" },
     home: { type: "string" },
     help: { type: "boolean", short: "h" },
   });
@@ -33,7 +35,9 @@ export async function runDashboard(argv: string[], io: CliIo): Promise<number> {
     return EXIT_OK;
   }
   const env = { ...io.env };
+  if (values.port !== undefined) env.PLUGHIVE_PORT = String(parsePort(values.port));
   if (values.home !== undefined) {
+    if (!values.home.trim()) throw new CliError("--home must not be empty", 2);
     env.PLUGHIVE_HOME = resolve(values.home);
     env.PLUGHIVE_ROOT = env.PLUGHIVE_HOME;
   }

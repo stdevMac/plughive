@@ -9,6 +9,6 @@ requests or any other project space.
 
 ## Reporting
 
-Report unacceptable behavior to the maintainers at CONDUCT_CONTACT (to be
-set before the first public release). Reports are handled in confidence.
-The maintainers follow the enforcement guidelines of the Covenant.
+Report unacceptable behavior to the maintainers at `marcosmaceowork@gmail.com`.
+Reports are handled in confidence. The maintainers follow the enforcement
+guidelines of the Covenant.

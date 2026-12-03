@@ -4,19 +4,21 @@ plughive is a daemon that runs on your machine and gives your AI agents one
 MCP endpoint for image, video, speech, music, web and other tools. You bring
 your own provider keys; nothing goes through a hosted service.
 
-It serves 36 bundled packs with 173 tools on by default (193 with the
-off-by-default machines, sandbox and cli-bridge packs) over MCP Streamable HTTP at
+It serves 37 bundled packs with 176 tools on by default (199 with the
+off-by-default cli-bridge, machines, sandbox and x402 packs) over MCP Streamable HTTP at
 `http://127.0.0.1:7777/mcp`, plus a dashboard for keys, packs and results.
 
 ## Quickstart
 
 You need Node.js 22 or later. Pick one way to run it.
 
-**npx**:
+**npx** (sets up detected clients, starts the daemon in the background, and opens the dashboard):
 
 ```sh
 npx plughive
 ```
+
+Pass `--yes` to accept defaults without prompting, `--foreground` to stay attached to the terminal, or manage the background daemon with `plughive status`, `plughive dashboard`, `plughive stop`, `plughive restart` and `plughive logs`.
 
 **Docker image** (linux/amd64 and linux/arm64). On a network bind the daemon
 needs an access key and a secrets passphrase. This keeps them in a private
@@ -33,13 +35,14 @@ docker exec plughive plughive dashboard --print
 ```
 
 **Docker**, in a checkout of this repository (state in a volume, access key
-required). Compose reads three
-values from a `.env` file next to `docker-compose.yml`; this creates one if
-there is none:
+required). Compose mounts three secret files from `./secrets/` next to
+`docker-compose.yml`; this creates them if they do not exist:
 
 ```sh
-[ -e .env ] || printf 'PLUGHIVE_ACCESS_KEY=%s\nPLUGHIVE_ADMIN_TOKEN=%s\nPLUGHIVE_SECRETS_PASSPHRASE=%s\n' \
-  "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env
+mkdir -p secrets && chmod 700 secrets
+for f in access_key admin_token secrets_passphrase; do
+  [ -e "secrets/$f" ] || (umask 077; openssl rand -hex 32 > "secrets/$f")
+done
 docker compose up -d --build
 docker compose exec plughive plughive dashboard --print
 ```
@@ -51,7 +54,7 @@ yet. See [app/README.md](app/README.md).
 **From source**:
 
 ```sh
-git clone <repository-url> plughive
+git clone https://github.com/stdevMac/plughive.git plughive
 cd plughive
 pnpm install --frozen-lockfile
 pnpm build
@@ -71,8 +74,8 @@ curl -s http://127.0.0.1:7777/mcp \
 
 The answer is an SSE `message` event whose text starts with
 `{"ok":true,"result":{"tools":[...`. With Docker, add
-`-H "Authorization: Bearer $PLUGHIVE_ACCESS_KEY"` (the value from your
-`.env`).
+`-H "Authorization: Bearer $PLUGHIVE_ACCESS_KEY"` (the value from `plughive.env`
+or `secrets/access_key`).
 
 **Keep it running at login** (macOS, Linux and Windows): with the CLI
 installed or built, `plughive service install` registers the daemon with

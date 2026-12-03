@@ -300,9 +300,10 @@ export async function startDaemon(opts: StartDaemonOptions = {}): Promise<Runnin
   };
   process.on("SIGINT", onSignal);
   process.on("SIGTERM", onSignal);
-  // Ctrl+Break in a Windows console; a closed terminal elsewhere.
+  // Ctrl+Break in a Windows console; a closed terminal elsewhere (ignored when
+  // running as a detached background daemon).
   if (process.platform === "win32") process.on("SIGBREAK", onSignal);
-  else process.on("SIGHUP", onSignal);
+  else if (process.env.PLUGHIVE_DAEMON !== "1") process.on("SIGHUP", onSignal);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", (err) => {

@@ -8,5 +8,5 @@ Copyright (c) Meta Platforms, Inc. and affiliates and licensed under the MIT
 License.
 
 At run time the daemon loads third-party packages from node_modules under
-their own licenses. Run "pnpm licenses" for the list. sharp loads libvips,
+their own licenses. Run "pnpm run licenses" for the list. sharp loads libvips,
 which is licensed under the LGPL-3.0-or-later, as a separate shared library.

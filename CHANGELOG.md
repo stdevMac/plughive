@@ -4,6 +4,31 @@ All notable changes are listed here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.1.6
+
+### Added
+
+- Seamless `npx plughive` / `plughive` default onboarding (`plughive up`):
+  detects installed MCP clients (Claude Code, Cursor, Codex, Claude Desktop,
+  Hermes) and offers to connect them, starts the daemon in the background
+  (via the OS login service or a detached process with `daemon.pid` and
+  `logs/daemon.log`), automatically opens the signed-in dashboard in your
+  browser, and hands the terminal right back. Re-running `npx plughive` when
+  the daemon is already up opens the dashboard immediately instead of failing
+  on `EADDRINUSE`.
+- Background lifecycle commands: `plughive up`, `plughive init`,
+  `plughive stop`, `plughive restart`, `plughive logs`, and
+  `plughive start --background` (`-d`).
+- `--port` flag support on `plughive status` and `plughive dashboard` for
+  consistency across lifecycle commands.
+
+### Changed
+
+- Detached background daemons ignore `SIGHUP` (`PLUGHIVE_DAEMON=1`) so
+  closing a terminal never stops the server.
+- Updated repository docs (`README.md`, `docs/getting-started.md`,
+  `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `NOTICE`).
+
 ## 0.1.5
 
 ### Security

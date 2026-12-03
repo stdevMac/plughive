@@ -71,7 +71,12 @@ describe("plughive CLI: commands and exit codes", () => {
 
   it("every command has --help and exits 0 on it", async () => {
     for (const cmd of [
+      "up",
+      "init",
       "start",
+      "stop",
+      "restart",
+      "logs",
       "dashboard",
       "doctor",
       "status",

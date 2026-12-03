@@ -6,7 +6,7 @@
 // version, endpoint and pack and tool counts.
 import { resolve } from "node:path";
 import { connect, daemonTarget, daemonUp } from "./api.js";
-import { type CliIo, EXIT_FAIL, EXIT_OK, jsonText, parse } from "./args.js";
+import { CliError, type CliIo, EXIT_FAIL, EXIT_OK, jsonText, parse, parsePort } from "./args.js";
 
 export const STATUS_HELP = `Usage: plughive status [options]
 
@@ -15,6 +15,7 @@ Exits 1 when no daemon answers.
 
 Options:
   --json        print the result as JSON
+  --port N      port of the daemon (PLUGHIVE_PORT, default 7777)
   --home DIR    data directory of the daemon (PLUGHIVE_HOME)
   -h, --help    show this help`;
 
@@ -37,6 +38,7 @@ interface ToolsBody {
 export async function runStatus(argv: string[], io: CliIo): Promise<number> {
   const { values } = parse("status", argv, {
     json: { type: "boolean" },
+    port: { type: "string" },
     home: { type: "string" },
     help: { type: "boolean", short: "h" },
   });
@@ -45,7 +47,9 @@ export async function runStatus(argv: string[], io: CliIo): Promise<number> {
     return EXIT_OK;
   }
   const env = { ...io.env };
+  if (values.port !== undefined) env.PLUGHIVE_PORT = String(parsePort(values.port));
   if (values.home !== undefined) {
+    if (!values.home.trim()) throw new CliError("--home must not be empty", 2);
     env.PLUGHIVE_HOME = resolve(values.home);
     env.PLUGHIVE_ROOT = env.PLUGHIVE_HOME;
   }

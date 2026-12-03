@@ -277,6 +277,148 @@ function run(file: string, args: string[]): { ok: boolean; out: string } {
 const show = (file: string, args: string[]) =>
   [file, ...args.map((a) => (/\s/.test(a) ? JSON.stringify(a) : a))].join(" ");
 
+export interface ServiceState {
+  plan: ServicePlan;
+  spec: ServiceSpec;
+  installed: boolean;
+  running: boolean;
+  canInstall: boolean;
+  kindLabel: string;
+}
+
+export function serviceKindLabel(platform: NodeJS.Platform = process.platform): string {
+  if (platform === "darwin") return "launchd service";
+  if (platform === "win32") return "Windows logon task";
+  return "systemd user service";
+}
+
+function buildServicePlan(
+  env: NodeJS.ProcessEnv,
+  opts: { allowUnbuilt?: boolean; platform?: NodeJS.Platform } = {},
+): { plan: ServicePlan; spec: ServiceSpec; canInstall: boolean } {
+  const platform = opts.platform ?? process.platform;
+  const dataDir = resolve(
+    (env.PLUGHIVE_ROOT || env.PLUGHIVE_HOME || join(userHome(), ".plughive")).replace(
+      /^~(?=$|[\\/])/,
+      userHome(),
+    ),
+  );
+  let script: string;
+  let canInstall = true;
+  try {
+    script = builtCliPath();
+  } catch (e) {
+    canInstall = false;
+    if (!opts.allowUnbuilt) throw e;
+    script = safeCliPath();
+  }
+  const spec: ServiceSpec = {
+    node: process.execPath,
+    script,
+    logs: join(dataDir, "logs"),
+    env: serviceEnv(env, platform),
+  };
+  const plan = planService(spec, platform, {
+    home: userHome(),
+    ...(typeof process.getuid === "function" ? { uid: process.getuid() } : {}),
+    userId: [env.USERDOMAIN, env.USERNAME].filter(Boolean).join("\\"),
+  });
+  return { plan, spec, canInstall };
+}
+
+/** Inspect whether an OS login service is installed and running for this env. */
+export function inspectService(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): ServiceState {
+  const { plan, spec, canInstall } = buildServicePlan(env, { allowUnbuilt: true, platform });
+  const installed = existsSync(plan.file);
+  const running = installed && run(...plan.query).ok;
+  return { plan, spec, installed, running, canInstall, kindLabel: serviceKindLabel(platform) };
+}
+
+/** Install (or update) the OS login service and start it. */
+export async function installService(
+  env: NodeJS.ProcessEnv,
+  io: CliIo,
+  opts: { force?: boolean; quiet?: boolean } = {},
+): Promise<{ file: string; logs: string; kindLabel: string }> {
+  const { plan, spec } = buildServicePlan(env, { allowUnbuilt: false });
+  if (!existsSync(plan.file) && opts.force !== true) {
+    const target = daemonTarget(env);
+    if (await daemonUp(target.localUrl)) {
+      throw new CliError(
+        `a daemon already answers on ${target.baseUrl} (the menu-bar app, or "plughive start"). Stop it first, or pass --force to install the service anyway.`,
+      );
+    }
+  }
+  mkdirSync(spec.logs, { recursive: true, mode: 0o700 });
+  mkdirSync(dirname(plan.file), { recursive: true });
+  if (!opts.quiet && existsSync(plan.file) && readFileSync(plan.file, "utf8") !== plan.content) {
+    io.out(`Replacing ${plan.file}`);
+  }
+  for (const [f, a] of plan.stop) run(f, a);
+  writeFileAtomicSync(plan.file, plan.content);
+  for (const [f, a] of plan.start) {
+    const r = run(f, a);
+    if (!r.ok) throw new CliError(`"${show(f, a)}" failed: ${r.out || "no output"}`);
+  }
+  return { file: plan.file, logs: spec.logs, kindLabel: serviceKindLabel() };
+}
+
+/**
+ * Start an already-installed OS login service. Refreshes the definition first
+ * when the service file points to a script path that no longer exists (for
+ * example after an npx cache refresh) and a built cli.js is available.
+ */
+export function startInstalledService(
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): { ok: boolean; error?: string; kindLabel: string; logs: string } {
+  const { plan, spec, canInstall } = buildServicePlan(env, { allowUnbuilt: true, platform });
+  const kindLabel = serviceKindLabel(platform);
+  if (!existsSync(plan.file)) {
+    return { ok: false, error: "service is not installed", kindLabel, logs: spec.logs };
+  }
+  // If the installed definition points to an older/missing cli.js (e.g. npx cache
+  // updated), refresh it with our current built cli.js so it always boots.
+  if (canInstall) {
+    try {
+      const current = readFileSync(plan.file, "utf8");
+      if (current !== plan.content) {
+        mkdirSync(spec.logs, { recursive: true, mode: 0o700 });
+        for (const [f, a] of plan.stop) run(f, a);
+        writeFileAtomicSync(plan.file, plan.content);
+      }
+    } catch {
+      // Keep the existing definition if reading fails.
+    }
+  }
+  if (platform === "darwin") {
+    const uid = typeof process.getuid === "function" ? process.getuid() : 501;
+    const domain = `gui/${uid}`;
+    const kicked = run("launchctl", ["kickstart", "-k", `${domain}/${SERVICE_LABEL}`]);
+    if (kicked.ok) return { ok: true, kindLabel, logs: spec.logs };
+    for (const [f, a] of plan.stop) run(f, a);
+    for (const [f, a] of plan.start) {
+      const r = run(f, a);
+      if (!r.ok)
+        return { ok: false, error: r.out || "launchctl failed", kindLabel, logs: spec.logs };
+    }
+    return { ok: true, kindLabel, logs: spec.logs };
+  }
+  if (platform === "win32") {
+    const r = run("schtasks", ["/Run", "/TN", WINDOWS_TASK]);
+    return r.ok
+      ? { ok: true, kindLabel, logs: spec.logs }
+      : { ok: false, error: r.out || "schtasks failed", kindLabel, logs: spec.logs };
+  }
+  const r = run("systemctl", ["--user", "start", SYSTEMD_UNIT]);
+  return r.ok
+    ? { ok: true, kindLabel, logs: spec.logs }
+    : { ok: false, error: r.out || "systemctl failed", kindLabel, logs: spec.logs };
+}
+
 export async function runService(argv: string[], io: CliIo): Promise<number> {
   const { values, positionals } = parse(
     "service",
@@ -306,24 +448,10 @@ export async function runService(argv: string[], io: CliIo): Promise<number> {
     env.PLUGHIVE_ROOT = env.PLUGHIVE_HOME;
   }
   const platform = process.platform;
-  const dataDir = resolve(
-    (env.PLUGHIVE_ROOT || env.PLUGHIVE_HOME || join(userHome(), ".plughive")).replace(
-      /^~(?=$|[\\/])/,
-      userHome(),
-    ),
-  );
   const dryRun = values["dry-run"] === true;
-  const spec: ServiceSpec = {
-    node: process.execPath,
-    // Only install writes the path into a service; status and uninstall need no build.
-    script: dryRun || action !== "install" ? safeCliPath() : builtCliPath(),
-    logs: join(dataDir, "logs"),
-    env: serviceEnv(env, platform),
-  };
-  const plan = planService(spec, platform, {
-    home: userHome(),
-    ...(typeof process.getuid === "function" ? { uid: process.getuid() } : {}),
-    userId: [env.USERDOMAIN, env.USERNAME].filter(Boolean).join("\\"),
+  const { plan, spec } = buildServicePlan(env, {
+    allowUnbuilt: dryRun || action !== "install",
+    platform,
   });
 
   if (action === "status") {
@@ -347,27 +475,9 @@ export async function runService(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (action === "install") {
-    if (!existsSync(plan.file) && values.force !== true) {
-      const target = daemonTarget(env);
-      if (await daemonUp(target.localUrl)) {
-        throw new CliError(
-          `a daemon already answers on ${target.baseUrl} (the menu-bar app, or "plughive start"). Stop it first, or pass --force to install the service anyway.`,
-        );
-      }
-    }
-    mkdirSync(spec.logs, { recursive: true, mode: 0o700 });
-    mkdirSync(dirname(plan.file), { recursive: true });
-    if (existsSync(plan.file) && readFileSync(plan.file, "utf8") !== plan.content) {
-      io.out(`Replacing ${plan.file}`);
-    }
-    for (const [f, a] of plan.stop) run(f, a);
-    writeFileAtomicSync(plan.file, plan.content);
-    for (const [f, a] of plan.start) {
-      const r = run(f, a);
-      if (!r.ok) throw new CliError(`"${show(f, a)}" failed: ${r.out || "no output"}`);
-    }
-    io.out(`Installed and started: ${plan.file}`);
-    io.out(`Logs: ${spec.logs}`);
+    const res = await installService(env, io, { force: values.force === true });
+    io.out(`Installed and started: ${res.file}`);
+    io.out(`Logs: ${res.logs}`);
     return EXIT_OK;
   }
 

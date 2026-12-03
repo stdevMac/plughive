@@ -16,7 +16,12 @@ export const MAIN_HELP = `Usage: plughive [command] [options]
 A local MCP gateway: one endpoint for your agents, your own provider keys.
 
 Commands:
-  start         start the daemon in the foreground (default)
+  up            set up clients, start in the background, open the dashboard (default)
+  init          re-run interactive client and background login-service setup
+  start         start the daemon in the foreground (--background to detach)
+  stop          stop the background daemon
+  restart       restart the background daemon
+  logs          show recent daemon log lines
   dashboard     open the dashboard, signed in (--print to print the link)
   doctor        check that this machine can run the daemon
   status        show whether the daemon runs, with pack and tool counts
@@ -55,32 +60,38 @@ export { packageVersion };
 
 /**
  * Runs one command. Resolves the exit code, or null when the command keeps
- * the process alive (start). Errors are printed here, never thrown.
+ * the process alive (foreground start). Errors are printed here, never thrown.
  */
 export async function runCli(argv: string[], ioIn: CliIo = processIo()): Promise<number | null> {
   // Every line a command prints goes through clean(): text from the daemon,
   // packs and mounted servers must not reach the terminal as control codes.
   const io = safeIo(ioIn);
   const [first, ...rest] = argv;
-  const command = first === undefined || first.startsWith("-") ? "start" : first;
+  const command = first === undefined || first.startsWith("-") ? "up" : first;
   const args = first === undefined || first.startsWith("-") ? argv : rest;
   try {
     // Docker secrets (<NAME>_FILE) apply to every command: `dashboard --print`
     // inside the container needs the admin token as much as `start` does.
     (await import("./lib/secret-files.js")).applySecretFiles(io.env);
-    if (command === "start" && (args.includes("--version") || args.includes("-v"))) {
+    if (command === "up" && first !== "up" && (args.includes("--version") || args.includes("-v"))) {
       io.out(packageVersion());
       return EXIT_OK;
     }
-    if (
-      command === "start" &&
-      first !== "start" &&
-      (args.includes("--help") || args.includes("-h"))
-    ) {
+    if (command === "up" && first !== "up" && (args.includes("--help") || args.includes("-h"))) {
       io.out(MAIN_HELP);
       return EXIT_OK;
     }
     switch (command) {
+      case "up":
+        return await (await import("./cli/lifecycle.js")).runUp(args, io);
+      case "init":
+        return await (await import("./cli/lifecycle.js")).runUp(args, io, { init: true });
+      case "stop":
+        return await (await import("./cli/lifecycle.js")).runStop(args, io);
+      case "restart":
+        return await (await import("./cli/lifecycle.js")).runRestart(args, io);
+      case "logs":
+        return await (await import("./cli/lifecycle.js")).runLogs(args, io);
       case "start":
         return await (await import("./cli/start.js")).runStart(args, io);
       case "dashboard":

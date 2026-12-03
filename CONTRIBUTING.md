@@ -29,20 +29,20 @@ Tests that need a missing program are skipped.
 
 ```sh
 pnpm typecheck
+pnpm typecheck:tests
+pnpm lint
 PLUGHIVE_NO_DOTENV=1 pnpm test
+pnpm test:web
 pnpm build
-pnpm exec biome check <the files you changed>
 ```
 
 `PLUGHIVE_NO_DOTENV=1` keeps the tests from loading a `.env` file you may
 have in the repo root.
 
-`pnpm lint` checks the whole repository. It reports errors in many existing
-files today, so check the files you changed instead, and do not add new
-errors. `pnpm exec biome check --write <files>` applies the safe fixes.
+`pnpm lint` checks the whole repository with Biome and runs in CI.
+`pnpm exec biome check --write <files>` applies the safe fixes.
 
-`pnpm typecheck:tests` type-checks the tests. It reports errors in some test
-files today; do not add new ones.
+`pnpm typecheck:tests` type-checks the test suite and also runs in CI.
 
 If you change a bundled pack's manifest or tools, regenerate the pack list:
 

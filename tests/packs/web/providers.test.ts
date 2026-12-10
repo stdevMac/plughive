@@ -377,6 +377,35 @@ describe("browser web.fetch", () => {
     expect(fake.launch).not.toHaveBeenCalled();
   });
 
+  it("closes popups opened by the page and strips query tokens from logged URLs", async () => {
+    const fake = fakePlaywright();
+    const listeners: ((p: unknown) => void)[] = [];
+    Object.assign(fake.context, {
+      on: vi.fn((event: string, cb: (p: unknown) => void) => {
+        if (event === "page") listeners.push(cb);
+      }),
+    });
+    const popup = { close: vi.fn(async () => {}) };
+    fake.page.goto.mockImplementation(async () => {
+      for (const cb of listeners) cb(popup);
+      return { status: () => 200 };
+    });
+    const info = vi.fn();
+    const logCtx = fakeCtx({ packId: "web" });
+    logCtx.logger.info = info as never;
+    await call(
+      browserProvider(async () => fake.pw),
+      "web.fetch",
+      { url: "https://example.com/doc?token=secret_value" },
+      logCtx,
+    );
+    expect(popup.close).toHaveBeenCalled();
+    expect(info).toHaveBeenCalledWith(
+      "browser fetched",
+      expect.objectContaining({ url: "https://example.com/doc" }),
+    );
+  });
+
   it("an error page is an error", async () => {
     const fake = fakePlaywright({ status: 404 });
     const err = await failure(

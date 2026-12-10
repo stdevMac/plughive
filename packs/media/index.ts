@@ -358,39 +358,52 @@ const getMediaTranscript = defineTool({
   run: (input, ctx) => route(ctx, "media.transcript", input),
 });
 
+const listProvidersInput = z.object({
+  capability: z.enum(CAPABILITY_NAMES).optional().describe("Only this capability."),
+});
+
+async function runListProviders(input: z.infer<typeof listProvidersInput>, ctx: PackContext) {
+  const rows = await ctx.capabilities.list(input.capability);
+  const caps = input.capability ? [input.capability] : [...CAPABILITY_NAMES];
+  return {
+    capabilities: caps.map((capability) => {
+      const providers = rows
+        .filter((r) => r.capability === capability)
+        .map((r) => ({
+          id: r.id,
+          pack: r.pack,
+          configured: r.configured,
+          priority: r.priority,
+          preferred: r.preferred,
+          auto_route: r.autoRoute,
+          cooling_down_until: r.coolingDownUntil,
+          models: r.models,
+        }));
+      return {
+        capability,
+        ready: providers.some((p) => p.configured && p.auto_route && !p.cooling_down_until),
+        providers,
+      };
+    }),
+  };
+}
+
+const listProviders = defineTool({
+  name: "list_providers",
+  description:
+    "List the capability providers behind all routed tools (media, web search/fetch, documents, translation, embeddings, reranking, chat): which are set up, their priority, models and cooldowns, per capability.",
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+  input: listProvidersInput,
+  run: runListProviders,
+});
+
 const listMediaProviders = defineTool({
   name: "list_media_providers",
   description:
-    "List the providers behind the media tools: which are set up, their priority, models and cooldowns, per capability.",
+    "Alias for list_providers. List the providers behind the capability-routed tools: which are set up, their priority, models and cooldowns, per capability.",
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
-  input: z.object({
-    capability: z.enum(CAPABILITY_NAMES).optional().describe("Only this capability."),
-  }),
-  async run(input, ctx) {
-    const rows = await ctx.capabilities.list(input.capability);
-    const caps = input.capability ? [input.capability] : [...CAPABILITY_NAMES];
-    return {
-      capabilities: caps.map((capability) => {
-        const providers = rows
-          .filter((r) => r.capability === capability)
-          .map((r) => ({
-            id: r.id,
-            pack: r.pack,
-            configured: r.configured,
-            priority: r.priority,
-            preferred: r.preferred,
-            auto_route: r.autoRoute,
-            cooling_down_until: r.coolingDownUntil,
-            models: r.models,
-          }));
-        return {
-          capability,
-          ready: providers.some((p) => p.configured && p.auto_route && !p.cooling_down_until),
-          providers,
-        };
-      }),
-    };
-  },
+  input: listProvidersInput,
+  run: runListProviders,
 });
 
 export default definePack({
@@ -418,6 +431,7 @@ export default definePack({
     searchWeb,
     fetchWeb,
     getMediaTranscript,
+    listProviders,
     listMediaProviders,
   ],
 });

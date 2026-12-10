@@ -409,16 +409,33 @@ describePosix("opt-in chat provider", () => {
     return p;
   };
 
-  it("is opt-in and unconfigured until chatCli is set", () => {
+  it("is opt-in and unconfigured until chatCli is set (and read-only-tool CLIs require allowReadOnlyChatTools)", async () => {
     expect(provider().optIn).toBe(true);
     expect(provider().capability).toBe("chat");
     expect(provider().isConfigured?.(harness().ctx)).toBe(false);
-    expect(provider().isConfigured?.(harness({ chatCli: "codex" }).ctx)).toBe(true);
+    expect(provider().isConfigured?.(harness({ chatCli: "claude" }).ctx)).toBe(true);
+    expect(provider().isConfigured?.(harness({ chatCli: "copilot" }).ctx)).toBe(true);
+    // CLIs with read-only file tools require explicit allowReadOnlyChatTools opt-in.
+    expect(provider().isConfigured?.(harness({ chatCli: "codex" }).ctx)).toBe(false);
+    expect(
+      provider().isConfigured?.(harness({ chatCli: "codex", allowReadOnlyChatTools: true }).ctx),
+    ).toBe(true);
+    await expect(
+      provider().run(
+        { messages: [{ role: "user", content: "hi" }] } as never,
+        harness({ chatCli: "codex" }).forTool("chat"),
+      ),
+    ).rejects.toMatchObject({ code: "UNSUPPORTED_OPTION" });
+    // ask_agent_cli and generate_image_via_agy are marked destructive.
+    expect(TOOLS.find((t) => t.name === "ask_agent_cli")?.annotations?.destructiveHint).toBe(true);
+    expect(
+      TOOLS.find((t) => t.name === "generate_image_via_agy")?.annotations?.destructiveHint,
+    ).toBe(true);
   });
 
   itPosix("answers through the chosen CLI", async () => {
     fakeCli(bin, "codex", SAMPLES.codex);
-    const t = harness({ chatCli: "codex" });
+    const t = harness({ chatCli: "codex", allowReadOnlyChatTools: true });
     const out = (await provider().run(
       { messages: [{ role: "user", content: "hi" }] } as never,
       t.forTool("chat"),
@@ -432,7 +449,7 @@ describePosix("opt-in chat provider", () => {
 
   itPosix("refuses a flag-like model without running the CLI", async () => {
     fakeCli(bin, "codex", SAMPLES.codex);
-    const t = harness({ chatCli: "codex" });
+    const t = harness({ chatCli: "codex", allowReadOnlyChatTools: true });
     for (const model of ["-c", "--dangerously-bypass-approvals-and-sandbox"]) {
       const p = provider().run(
         { messages: [{ role: "user", content: "hi" }], model } as never,
@@ -461,9 +478,9 @@ describePosix("opt-in chat provider", () => {
     claude: ["--restricted", "--tools", "", "--strict-mcp-config"],
     codex: ["--sandbox", "read-only"],
     gemini: ["--approval-mode", "plan"],
-    agy: ["--mode", "plan", "--disable-slash-commands"],
+    agy: ["--mode", "plan", "--sandbox", "--disable-slash-commands"],
     opencode: ["--agent", "plan"],
-    copilot: ["--disable-builtin-mcps"],
+    copilot: ["--disable-builtin-mcps", "--no-custom-instructions"],
   };
 
   it("chat-mode argv carries each CLI's hard no-tools flags", () => {
@@ -482,7 +499,7 @@ describePosix("opt-in chat provider", () => {
   itPosix("the chat provider runs the CLI with the restricting flags", async () => {
     for (const cli of CLI_IDS) {
       fakeCli(bin, cli, SAMPLES[cli]);
-      const t = harness({ chatCli: cli });
+      const t = harness({ chatCli: cli, allowReadOnlyChatTools: true });
       const p = PROVIDERS[0];
       if (!p) throw new Error("no provider");
       const out = (await p.run(

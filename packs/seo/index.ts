@@ -35,6 +35,15 @@ function firstTask(resp: Record<string, unknown>): Row {
 
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
+/** Exact USD cost reported by DataForSEO (`resp.cost` or `tasks[0].cost`). */
+function costOf(resp: Record<string, unknown>): number | null {
+  const top = resp.cost;
+  if (typeof top === "number" && Number.isFinite(top) && top >= 0) return top;
+  const taskCost = firstTask(resp).cost;
+  if (typeof taskCost === "number" && Number.isFinite(taskCost) && taskCost >= 0) return taskCost;
+  return null;
+}
+
 // ---------------------------------------------------------------------------
 
 const seoSerp = defineTool({
@@ -71,12 +80,14 @@ const seoSerp = defineTool({
       domain: i.domain ?? null,
       type: i.type ?? null,
     }));
+    const cost = costOf(resp);
     return {
       keyword: input.keyword,
       total_count: result?.total_count ?? items.length,
       items_count: items.length,
       items,
       raw_summary: { se_results_count: result?.se_results_count ?? null },
+      ...(cost !== null ? { cost_usd: cost } : {}),
     };
   },
 });
@@ -111,7 +122,8 @@ const seoKeywordVolume = defineTool({
       low_top_of_page_bid: r.low_top_of_page_bid ?? null,
       high_top_of_page_bid: r.high_top_of_page_bid ?? null,
     }));
-    return { count: keywords.length, keywords };
+    const cost = costOf(resp);
+    return { count: keywords.length, keywords, ...(cost !== null ? { cost_usd: cost } : {}) };
   },
 });
 
@@ -144,7 +156,13 @@ const seoKeywordsForSite = defineTool({
       competition: num(r.competition),
       cpc: num(r.cpc),
     }));
-    return { target: input.target, count: keywords.length, keywords };
+    const cost = costOf(resp);
+    return {
+      target: input.target,
+      count: keywords.length,
+      keywords,
+      ...(cost !== null ? { cost_usd: cost } : {}),
+    };
   },
 });
 
@@ -165,8 +183,9 @@ const seoBacklinks = defineTool({
   }),
   async run(input, ctx) {
     const api = await client(ctx);
-    const summary: Row =
-      firstTask(await api.backlinksSummaryLive({ target: input.target })).result?.[0] ?? {};
+    const summaryResp = await api.backlinksSummaryLive({ target: input.target });
+    const summary: Row = firstTask(summaryResp).result?.[0] ?? {};
+    let totalCost = costOf(summaryResp);
 
     const out: {
       target: string;
@@ -174,7 +193,8 @@ const seoBacklinks = defineTool({
       total_backlinks: number | null;
       referring_domains: number | null;
       backlinks_spam_score: number | null;
-      spam_referring_domains: number | null;
+      referring_domains_nofollow: number | null;
+      cost_usd?: number;
       list?: Array<{
         url_from: string | null;
         url_to: string | null;
@@ -190,7 +210,7 @@ const seoBacklinks = defineTool({
       total_backlinks: summary.backlinks ?? null,
       referring_domains: summary.referring_domains ?? null,
       backlinks_spam_score: summary.backlinks_spam_score ?? null,
-      spam_referring_domains: summary.referring_domains_nofollow ?? null,
+      referring_domains_nofollow: summary.referring_domains_nofollow ?? null,
     };
 
     if (input.include_list) {
@@ -199,6 +219,8 @@ const seoBacklinks = defineTool({
         mode: input.list_mode,
         limit: input.list_limit,
       });
+      const listCost = costOf(list);
+      if (listCost !== null) totalCost = Math.round(((totalCost ?? 0) + listCost) * 1e6) / 1e6;
       const items: Row[] = firstTask(list).result?.[0]?.items ?? [];
       out.list = items.map((i) => ({
         url_from: i.url_from ?? null,
@@ -210,6 +232,7 @@ const seoBacklinks = defineTool({
         first_seen: i.first_seen ?? null,
       }));
     }
+    if (totalCost !== null) out.cost_usd = totalCost;
     return out;
   },
 });
@@ -226,12 +249,14 @@ const seoOnPage = defineTool({
   input: z.object({
     url: z.url({ protocol: /^https?$/ }).max(2048),
     enable_javascript: z.boolean().default(true),
+    include_raw: z.boolean().default(false),
   }),
   async run(input, ctx) {
     const resp = await (await client(ctx)).onPageInstant({
       url: input.url,
       enable_javascript: input.enable_javascript,
     });
+    const cost = costOf(resp);
     const result: Row = firstTask(resp).result?.[0]?.items?.[0] ?? {};
     const meta: Row = result.meta ?? {};
     const checks: Row = result.checks ?? {};
@@ -254,7 +279,8 @@ const seoOnPage = defineTool({
         redirects_count: num(result.redirects_count),
       },
       checks_failed: failed,
-      raw: result,
+      ...(input.include_raw ? { raw: result } : {}),
+      ...(cost !== null ? { cost_usd: cost } : {}),
     };
   },
 });

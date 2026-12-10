@@ -42,6 +42,7 @@ import {
   type CliId,
   CliReportedError,
   MODEL_RE,
+  STRICT_NO_TOOLS_CLIS,
   checkModel,
   readVersion,
 } from "./clis.js";
@@ -355,7 +356,7 @@ const askAgentCli = defineTool({
     "folder trusted, codex needs a git repository); the pack skips them only in its scratch " +
     "folder.",
   longRunning: true,
-  annotations: { openWorldHint: true },
+  annotations: { title: "Ask agent CLI", destructiveHint: true, openWorldHint: true },
   tags: ["agents", "cli", "chat"],
   input: z.object({
     cli: cliSchema,
@@ -438,10 +439,14 @@ const generateImageViaAgy = defineTool({
   description:
     "Generate an image with the Antigravity CLI's (agy) built-in image tool, using the Google " +
     "account agy is signed in with, and save it to the artifact library. Runs as a background " +
-    "job; agy works in an empty scratch folder of this pack and may refuse or fail upstream " +
-    "(then the error says what agy answered).",
+    "job in an empty scratch folder with --sandbox and --disable-slash-commands under your signed-in " +
+    "HOME; marked destructive because agy runs with its default toolset.",
   longRunning: true,
-  annotations: { openWorldHint: true },
+  annotations: {
+    title: "Generate image (Antigravity)",
+    destructiveHint: true,
+    openWorldHint: true,
+  },
   capability: "image.generate",
   tags: ["image", "agents", "cli"],
   input: z.object({
@@ -554,12 +559,22 @@ const chatProvider = defineProvider({
   optIn: true,
   cost: "account",
   setupHint:
-    "Set the cli-bridge pack's chatCli setting and put cli-bridge in the chat preference order.",
-  isConfigured: (ctx) => chatCli(ctx) !== null,
+    "Set the cli-bridge pack's chatCli setting (claude or copilot for strict no-tools, or also enable allowReadOnlyChatTools for codex/gemini/agy/opencode) and put cli-bridge in the chat preference order.",
+  isConfigured: (ctx) => {
+    const cli = chatCli(ctx);
+    if (!cli) return false;
+    return STRICT_NO_TOOLS_CLIS.has(cli) || ctx.settings.allowReadOnlyChatTools === true;
+  },
   async run(input, ctx) {
     const cli = chatCli(ctx);
     if (!cli)
       throw new CapabilityError("cli-bridge: no chatCli is set", { code: "NOT_CONFIGURED" });
+    if (!STRICT_NO_TOOLS_CLIS.has(cli) && ctx.settings.allowReadOnlyChatTools !== true) {
+      throw new CapabilityError(
+        `cli-bridge: ${cli} retains read-only local file tools in chat mode; use claude/copilot or explicitly enable allowReadOnlyChatTools in cli-bridge pack settings`,
+        { code: "UNSUPPORTED_OPTION" },
+      );
+    }
     let model: string | undefined;
     try {
       model = checkModel(input.model);

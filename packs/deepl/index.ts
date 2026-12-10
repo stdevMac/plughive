@@ -90,6 +90,8 @@ export const provider = defineProvider({
     return {
       text: first.text,
       provider: PROVIDER_ID,
+      cost_usd: estimate(input.text).usd,
+      cost_estimated: true,
       ...(typeof first.detected_source_language === "string"
         ? { detected_source_language: first.detected_source_language }
         : {}),
@@ -138,7 +140,8 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 /**
  * A failed DeepL response as a CapabilityError: DeepL's own message (key
  * redacted, single line, capped). 401/403, 429 and 529 (too many requests),
- * 456 (quota exceeded) and 5xx are retryable: nothing was translated or billed.
+ * and 456 (quota exceeded) are retryable: nothing was translated or billed.
+ * Generic 5xx after a metered POST are non-retryable to avoid double-billing.
  */
 export async function httpError(res: Response, key: string): Promise<CapabilityError> {
   const s = res.status;
@@ -146,7 +149,8 @@ export async function httpError(res: Response, key: string): Promise<CapabilityE
   const retryAfter = Number(res.headers.get("retry-after"));
   const limited = s === 429 || s === 529;
   return new CapabilityError(`DeepL ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 403 || s === 456 || limited || s >= 500,
+    retryable: s === 401 || s === 403 || s === 456 || limited,
+    ...(s >= 500 && !limited ? { mayHaveCharged: true } : {}),
     status: s,
     code: limited
       ? "RATE_LIMITED"

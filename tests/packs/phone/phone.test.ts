@@ -307,12 +307,28 @@ describe("phone pack", () => {
     const err2 = await failure(
       vapiLocked.call({ customer_number: "+14155550100", assistant_id: "asst_evil" }),
     );
-    expect(err2.message).toMatch(/assistant_id \/ phone_number_id/);
+    expect(err2.message).toMatch(/assistant_id/);
     await vapiLocked.call({ customer_number: "+14155550100" });
     expect(JSON.parse(fetch.calls[2]!.body!)).toMatchObject({
       assistantId: "asst_1",
       phoneNumberId: "pn_1",
     });
+    expect(fetch.calls).toHaveLength(3);
+
+    // Partial default: locking still enforces whichever default IS configured.
+    const onlyPhoneLocked = harness(phonePack, "phone", "vapi_create_call", {
+      secrets: SECRETS,
+      fetch,
+      settings: { lockSender: true, defaultPhoneNumberId: "pn_1" },
+    });
+    const err3 = await failure(
+      onlyPhoneLocked.call({
+        customer_number: "+14155550100",
+        assistant_id: "asst_ok",
+        phone_number_id: "pn_evil",
+      }),
+    );
+    expect(err3.message).toMatch(/phone_number_id/);
     expect(fetch.calls).toHaveLength(3);
   });
 

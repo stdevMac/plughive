@@ -41,7 +41,9 @@ const unsupported = (what: string) =>
   });
 
 function checkName(kind: string, name: string): string {
-  if (!NAME.test(name)) throw new Error(`"${name.slice(0, 60)}" is not a valid ${kind} name`);
+  if (!NAME.test(name) || name.includes("..")) {
+    throw new Error(`"${name.slice(0, 60)}" is not a valid ${kind} name`);
+  }
   return name;
 }
 
@@ -193,12 +195,33 @@ export async function upscaleImage(ctx: PackContext, input: UpscaleImageInput, t
 // image.remove_background: rembg
 // ---------------------------------------------------------------------------
 
+export const REMBG_MODELS = [
+  "u2net",
+  "u2netp",
+  "u2net_human_seg",
+  "u2net_cloth_seg",
+  "silueta",
+  "isnet-general-use",
+  "isnet-anime",
+  "birefnet-general",
+  "birefnet-general-lite",
+  "birefnet-portrait",
+  "birefnet-dis",
+  "birefnet-hrsod",
+  "birefnet-cod",
+  "birefnet-massive",
+  "bria-rmbg",
+] as const;
+
 export async function removeBackground(
   ctx: PackContext,
   input: { artifact_id: string; model?: string },
   tool: string,
 ) {
   const model = checkName("rembg model", input.model ?? "u2net");
+  if (!(REMBG_MODELS as readonly string[]).includes(model)) {
+    throw unsupported(`the rembg model ${model} (supported: ${REMBG_MODELS.join(", ")})`);
+  }
   await requireBinary(ctx, "rembg", HINTS.rembg, ["--help"]);
   return withWorkDir(ctx, async (work) => {
     ctx.progress?.(0.05, "reading image");

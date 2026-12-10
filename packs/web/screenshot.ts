@@ -330,6 +330,16 @@ export interface ScreenshotDeps {
 
 const defaultLoad = (): Promise<PlaywrightModule> => import("playwright");
 
+/** Strip credentials, query strings and fragments from a URL before logging or persisting in metadata. */
+export function sanitizeUrlForLog(raw: string): string {
+  try {
+    const u = new URL(raw);
+    return `${u.origin}${u.pathname}`;
+  } catch {
+    return raw.replace(/\/\/[^/@\s]+@/, "//").split(/[?#]/)[0] ?? raw;
+  }
+}
+
 export function makeScreenshotTool(deps: ScreenshotDeps = {}) {
   return defineTool({
     name: "screenshot_url",
@@ -431,6 +441,7 @@ export function makeScreenshotTool(deps: ScreenshotDeps = {}) {
 
         let shot: Uint8Array;
         let mime: string;
+        let actualFormat: "png" | "jpeg" | "webp" = format;
         if (format === "png") {
           shot = await page.screenshot({ type: "png", fullPage });
           mime = "image/png";
@@ -438,25 +449,53 @@ export function makeScreenshotTool(deps: ScreenshotDeps = {}) {
           shot = await page.screenshot({ type: "jpeg", fullPage, quality: 90 });
           mime = "image/jpeg";
         } else {
-          // webp: capture as png, convert via sharp
-          const png = await page.screenshot({ type: "png", fullPage });
-          const sharp = (await import("sharp")).default;
-          shot = await sharp(png).webp({ quality: 90 }).toBuffer();
-          mime = "image/webp";
+          // webp: capture natively via Chromium CDP Page.captureScreenshot,
+          // falling back cleanly to Playwright PNG if CDP fails or is unavailable.
+          let webpBytes: Uint8Array | null = null;
+          if (typeof browserCtx.newCDPSession === "function") {
+            let cdp: {
+              send(method: string, params?: Record<string, unknown>): Promise<{ data?: string }>;
+              detach?: () => Promise<void>;
+            } | null = null;
+            try {
+              cdp = await browserCtx.newCDPSession(page);
+              const res = await cdp?.send("Page.captureScreenshot", {
+                format: "webp",
+                quality: 90,
+                ...(fullPage ? { captureBeyondViewport: true } : {}),
+              });
+              if (typeof res?.data === "string" && res.data.length > 0) {
+                webpBytes = Buffer.from(res.data, "base64");
+              }
+            } catch {
+              webpBytes = null;
+            } finally {
+              await cdp?.detach?.().catch(() => {});
+            }
+          }
+          if (webpBytes && webpBytes.byteLength > 0) {
+            shot = webpBytes;
+            mime = "image/webp";
+          } else {
+            shot = await page.screenshot({ type: "png", fullPage });
+            mime = "image/png";
+            actualFormat = "png";
+          }
         }
 
+        const safeUrl = sanitizeUrlForLog(input.url);
         const artifact = await ctx.library.save({
           kind: "image",
           mime,
           bytes: shot,
           tool: "screenshot_url",
-          prompt: input.url,
-          meta: { url: input.url, viewport, full_page: fullPage, format },
+          prompt: safeUrl,
+          meta: { url: safeUrl, viewport, full_page: fullPage, format: actualFormat },
         });
         ctx.logger.info("screenshot captured", {
           id: artifact.id,
           bytes: shot.length,
-          url: input.url,
+          url: safeUrl,
           blocked: blocked.length,
         });
         return { artifact, blocked_requests: blocked.length };

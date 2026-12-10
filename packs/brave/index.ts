@@ -85,7 +85,12 @@ export const provider = defineProvider({
           ...(typeof r.page_age === "string" ? { published_at: r.page_age } : {}),
         };
       });
-    return { results, provider: PROVIDER_ID };
+    return {
+      results,
+      provider: PROVIDER_ID,
+      cost_usd: PRICE_PER_REQUEST_USD,
+      cost_estimated: true,
+    };
   },
 });
 

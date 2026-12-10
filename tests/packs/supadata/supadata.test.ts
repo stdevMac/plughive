@@ -80,6 +80,8 @@ describe("supadata pack", () => {
       text: "Never gonna give you up",
       language: "en",
       model: "native",
+      cost_usd: 0.017,
+      cost_estimated: true,
     });
   });
 
@@ -103,6 +105,8 @@ describe("supadata pack", () => {
       provider: "supadata",
       text: "Never gonna give you up",
       language: "en",
+      cost_usd: 0.017,
+      cost_estimated: true,
       segments: [
         { start: 1, end: 2.5, text: "Never gonna" },
         { start: 2.5, end: 3, text: "give you up" },
@@ -118,7 +122,14 @@ describe("supadata pack", () => {
       { match: JOB, reply: () => json({ status: "completed", content: "done", lang: "de" }) },
     ]);
     const out = await provider.run({ url: VIDEO, model: "generate" }, ctx);
-    expect(out).toEqual({ provider: "supadata", text: "done", language: "de", model: "generate" });
+    expect(out).toEqual({
+      provider: "supadata",
+      text: "done",
+      language: "de",
+      model: "generate",
+      cost_usd: 0.017,
+      cost_estimated: true,
+    });
     expect(fetch.calls.map((c) => c.url.split("?")[0])).toEqual([
       "https://api.supadata.ai/v1/transcript",
       "https://api.supadata.ai/v1/transcript/job-1",

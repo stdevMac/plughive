@@ -87,6 +87,8 @@ describe("parallel pack", () => {
       provider: "parallel",
       model: "fast",
       search_id: "search_1",
+      cost_usd: 0.001,
+      cost_estimated: true,
       results: [
         { title: "A", url: "https://a.example", snippet: "one\n\ntwo", published_at: "2026-04-01" },
         { title: "https://b.example", url: "https://b.example" },
@@ -122,7 +124,7 @@ describe("parallel pack", () => {
       [422, false, "PROVIDER_ERROR"],
       [403, true, "AUTH_FAILED"],
       [429, true, "RATE_LIMITED"],
-      [500, true, "PROVIDER_ERROR"],
+      [500, false, "PROVIDER_ERROR"],
     ];
     for (const [status, retryable, code] of cases) {
       const { ctx } = setup([

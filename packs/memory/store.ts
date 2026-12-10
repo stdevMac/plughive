@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS memory_tags (
   tag TEXT NOT NULL,
   PRIMARY KEY (memory_seq, tag)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS memories_by_collection_seq ON memories(collection_id, seq DESC);
 CREATE INDEX IF NOT EXISTS memory_tags_by_tag ON memory_tags(tag, memory_seq);
 `;
 

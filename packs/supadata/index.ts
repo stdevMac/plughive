@@ -63,6 +63,7 @@ export const provider = defineProvider({
     if (res.status === 206) throw unavailable(await errorMessage(res, key));
     if (!res.ok) throw await httpError(res, key);
     let j = await readJson(res);
+    let generated = res.status === 202 || input.model === "generate";
     if (res.status === 202) {
       const jobId = j.jobId;
       // The id goes into a URL path and into error messages: printable ASCII only.
@@ -72,8 +73,9 @@ export const provider = defineProvider({
         });
       }
       j = await poll(jobId, headers, key, ctx);
+      generated = true;
     }
-    return normalize(j, input.model);
+    return normalize(j, input.model, generated);
   },
 });
 
@@ -88,10 +90,18 @@ export function estimate(model: string | undefined): { usd: number; basis: strin
   return null;
 }
 
-function normalize(j: Record<string, unknown>, model: string | undefined) {
+function normalize(j: Record<string, unknown>, model: string | undefined, generated: boolean) {
   const lang = typeof j.lang === "string" && j.lang ? { language: j.lang } : {};
   const m = { provider: PROVIDER_ID, ...(model ? { model } : {}) };
-  if (typeof j.content === "string") return { text: j.content.trim(), ...lang, ...m };
+  if (typeof j.content === "string") {
+    return {
+      text: j.content.trim(),
+      ...lang,
+      ...m,
+      cost_usd: PRICE_PER_CREDIT_USD,
+      cost_estimated: true,
+    };
+  }
   if (!Array.isArray(j.content)) {
     throw new CapabilityError("Supadata returned no transcript content.", { code: "BAD_RESPONSE" });
   }
@@ -113,7 +123,19 @@ function normalize(j: Record<string, unknown>, model: string | undefined) {
     .map((s) => s.text.trim())
     .filter(Boolean)
     .join(" ");
-  return { text, segments, ...lang, ...m };
+  let credits = 1;
+  if (generated) {
+    const maxEnd = segments.reduce((acc, s) => Math.max(acc, s.end ?? s.start ?? 0), 0);
+    if (maxEnd > 0) credits = Math.max(1, Math.ceil(maxEnd / 60) * 2);
+  }
+  return {
+    text,
+    segments,
+    ...lang,
+    ...m,
+    cost_usd: Math.round(credits * PRICE_PER_CREDIT_USD * 1e6) / 1e6,
+    cost_estimated: true,
+  };
 }
 
 /** Poll an accepted job. Failures from here on are not retryable: the job was accepted. */

@@ -58,6 +58,8 @@ describe("jina pack", () => {
       title: "Example",
       content: "# Hello\n\nworld",
       format: "text",
+      cost_usd: 0.000001,
+      cost_estimated: true,
     });
   });
 
@@ -93,7 +95,7 @@ describe("jina pack", () => {
       [401, true, "AUTH_FAILED"],
       [402, true, "QUOTA_EXCEEDED"],
       [429, true, "RATE_LIMITED"],
-      [503, true, "PROVIDER_ERROR"],
+      [503, false, "PROVIDER_ERROR"],
     ];
     for (const [status, retryable, code] of cases) {
       const { ctx } = setup([
@@ -146,6 +148,8 @@ describe("jina pack", () => {
       model: "jina-reranker-v2-base-multilingual",
       provider: "jina",
       tokens_used: 42,
+      cost_usd: 0.000002,
+      cost_estimated: true,
     });
   });
 
@@ -194,6 +198,8 @@ describe("jina pack", () => {
       dimensions: 3,
       provider: "jina",
       tokens_used: 6,
+      cost_usd: 0.000001,
+      cost_estimated: true,
     });
   });
 
@@ -211,6 +217,31 @@ describe("jina pack", () => {
     const e = await failure(rerankProvider.run({ query: "q", documents: ["a"] }, denied.ctx));
     expect(e).toMatchObject({ retryable: true, code: "AUTH_FAILED", status: 401 });
     expect(e.message).toBe("Jina 401: bad key");
+  });
+
+  it("names Jina Reranker / Jina Embeddings on missing key and rejects JSON over 8 MiB", async () => {
+    const noKey = setup([], {}).ctx;
+    expect(
+      (await failure(rerankProvider.run({ query: "q", documents: ["a"] }, noKey))).message,
+    ).toContain("Jina Reranker is not set up");
+    expect((await failure(embedProvider.run({ texts: ["a"] }, noKey))).message).toContain(
+      "Jina Embeddings is not set up",
+    );
+
+    const huge = setup([
+      {
+        match: /jina/,
+        reply: () =>
+          new Response(new Uint8Array(8 * 1024 * 1024 + 64).fill(0x20), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+      },
+    ]);
+    expect(await failure(provider.run({ url: "https://example.com" }, huge.ctx))).toMatchObject({
+      code: "BAD_RESPONSE",
+      message: expect.stringMatching(/larger than 8 MB/),
+    });
   });
 });
 

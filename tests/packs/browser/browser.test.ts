@@ -215,6 +215,32 @@ describe("browser pack", () => {
     await expectHostDenied(h.ctx, "https://connect.steel.dev/x");
   });
 
+  it("registers browserbase_fetch as a web.fetch capability provider", async () => {
+    const list = Array.isArray(browserPack.providers) ? browserPack.providers : [];
+    const provider = list.find((p) => p.id === "browserbase" && p.capability === "web.fetch");
+    expect(provider).toBeDefined();
+    const fetch = routerFetch([
+      {
+        method: "POST",
+        match: /^POST https:\/\/api\.browserbase\.com\/v1\/fetch$/,
+        reply: () => jsonResponse({ statusCode: 200, content: "# Hello world" }),
+      },
+    ]);
+    const h = harness(browserPack, "browser", "browserbase_fetch", { secrets: SECRETS, fetch });
+    expect(await provider!.isConfigured(h.ctx)).toBe(true);
+    const out = (await provider!.run(
+      { url: "https://example.com", format: "markdown", max_chars: 7 } as never,
+      h.ctx,
+    )) as Record<string, unknown>;
+    expect(out).toEqual({
+      url: "https://example.com",
+      content: "# Hello",
+      format: "markdown",
+      provider: "browserbase",
+      truncated: true,
+    });
+  });
+
   it("loads via the loader and reports MISSING_SECRET", async () => {
     await expectMissingSecret([
       {

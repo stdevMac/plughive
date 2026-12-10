@@ -162,15 +162,16 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 
 /**
  * A failed Exa response as a CapabilityError: Exa's own message (key redacted,
- * single line, capped). 401/403/429/5xx are retryable: a search that failed
- * that way returned nothing and is not billed.
+ * single line, capped). Only 401/403/429 are retryable: a 5xx after a metered
+ * POST may already have been billed.
  */
 export async function httpError(res: Response, key: string): Promise<CapabilityError> {
   const s = res.status;
   const message = await errorMessage(res, key);
   const retryAfter = Number(res.headers.get("retry-after"));
   return new CapabilityError(`Exa ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 403 || s === 429 || s >= 500,
+    retryable: s === 401 || s === 403 || s === 429,
+    ...(s >= 500 ? { mayHaveCharged: true } : {}),
     status: s,
     code: s === 429 ? "RATE_LIMITED" : s === 401 || s === 403 ? "AUTH_FAILED" : "PROVIDER_ERROR",
     ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),

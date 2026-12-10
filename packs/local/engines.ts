@@ -33,8 +33,62 @@ export const ENGINE_BINARY: Record<Exclude<Engine, "whisper.cpp">, string> = {
   whisperx: "whisperx",
 };
 export const DEFAULT_PARAKEET_MODEL = "mlx-community/parakeet-tdt-0.6b-v3";
+export const PARAKEET_MODELS = [
+  "mlx-community/parakeet-tdt-0.6b-v3",
+  "mlx-community/parakeet-tdt-0.6b-v2",
+  "mlx-community/parakeet-tdt-1.1b",
+  "mlx-community/parakeet-ctc-0.6b",
+  "mlx-community/parakeet-ctc-1.1b",
+  "mlx-community/parakeet-rnnt-0.6b",
+  "mlx-community/parakeet-rnnt-1.1b",
+] as const;
+export const HEX_MODELS = [
+  "tiny",
+  "tiny.en",
+  "base",
+  "base.en",
+  "small",
+  "small.en",
+  "medium",
+  "medium.en",
+  "large",
+  "large-v2",
+  "large-v3",
+  "large-v3-turbo",
+  "turbo",
+  "distil-large-v3",
+  "parakeet-v2",
+  "parakeet-v3",
+] as const;
+export const WHISPERX_MODELS = [
+  "tiny",
+  "tiny.en",
+  "base",
+  "base.en",
+  "small",
+  "small.en",
+  "medium",
+  "medium.en",
+  "large",
+  "large-v1",
+  "large-v2",
+  "large-v3",
+  "large-v3-turbo",
+  "turbo",
+  "distil-small.en",
+  "distil-medium.en",
+  "distil-large-v2",
+  "distil-large-v3",
+] as const;
 const ENGINE_TIMEOUT_MS = 30 * 60_000;
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}$/;
+
+function assertSafeModelId(m: string): string {
+  if (!MODEL_ID.test(m) || m.includes("..")) {
+    throw new Error(`"${m.slice(0, 60)}" is not a valid model name`);
+  }
+  return m;
+}
 
 /**
  * A spoken-language code exactly as it may reach an engine's command line:
@@ -110,11 +164,22 @@ export function engineBinaryStatus(ctx: PackContext, engine: Exclude<Engine, "wh
   return binaryStatus(ctx, ENGINE_BINARY[engine], ENGINE_HINT[engine], ["--help"]);
 }
 
-function modelFor(ctx: PackContext, requested: string | undefined, setting: string) {
-  const m = requested ?? settingString(ctx, setting);
-  if (m === undefined) return undefined;
-  if (!MODEL_ID.test(m)) throw new Error(`"${m.slice(0, 60)}" is not a valid model name`);
-  return m;
+function modelFor(
+  ctx: PackContext,
+  requested: string | undefined,
+  setting: string,
+  allowed: readonly string[],
+) {
+  const configured = settingString(ctx, setting);
+  const safeConfigured = configured !== undefined ? assertSafeModelId(configured) : undefined;
+  if (requested === undefined) return safeConfigured;
+  const safeRequested = assertSafeModelId(requested);
+  if (allowed.includes(safeRequested) || safeRequested === safeConfigured) {
+    return safeRequested;
+  }
+  throw new Error(
+    `"${safeRequested.slice(0, 60)}" is not an allowed model for ${setting}; choose one of ${allowed.join(", ")} or set ${setting} in pack settings`,
+  );
 }
 
 const spokenLanguage = (l: string | undefined) => (l && l !== "auto" ? l : undefined);
@@ -167,7 +232,8 @@ export function parseParakeetJson(raw: string): { text: string; segments: Transc
 
 export async function runParakeet(ctx: PackContext, input: EngineInput): Promise<EngineResult> {
   assertSafePath(input.wav);
-  const model = modelFor(ctx, input.model, "parakeetModel") ?? DEFAULT_PARAKEET_MODEL;
+  const model =
+    modelFor(ctx, input.model, "parakeetModel", PARAKEET_MODELS) ?? DEFAULT_PARAKEET_MODEL;
   const r = await run(
     ctx,
     "parakeet-mlx",
@@ -228,7 +294,7 @@ export function parseHexOutput(stdout: string): HexJson | null {
 
 export async function runHex(ctx: PackContext, input: EngineInput): Promise<EngineResult> {
   assertSafePath(input.wav);
-  const model = modelFor(ctx, input.model, "hexModel");
+  const model = modelFor(ctx, input.model, "hexModel", HEX_MODELS);
   const language = spokenLanguage(input.language);
   const r = await run(
     ctx,
@@ -299,7 +365,7 @@ export function parseWhisperxJson(raw: string): {
 
 export async function runWhisperx(ctx: PackContext, input: EngineInput): Promise<EngineResult> {
   assertSafePath(input.wav);
-  const model = modelFor(ctx, input.model, "whisperxModel");
+  const model = modelFor(ctx, input.model, "whisperxModel", WHISPERX_MODELS);
   const language = spokenLanguage(input.language);
   const env: Record<string, string> = {};
   if (input.speakers) {

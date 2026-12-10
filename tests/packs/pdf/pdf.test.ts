@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inflateSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import pdfPack, {
   PDF_ENGINE,
@@ -149,6 +150,37 @@ const hasBinary = (name: string) =>
   spawnSync("/bin/sh", ["-c", `command -v ${name}`], { encoding: "utf8" }).status === 0;
 const HAS_PANDOC = hasBinary("pandoc");
 const HAS_PDFLATEX = HAS_PANDOC && hasBinary("pdflatex");
+const pdftexVersion = HAS_PDFLATEX
+  ? (spawnSync("pdftex", ["--version"], { encoding: "utf8" }).stdout ?? "")
+  : "";
+// TeX Live 2026 (kpathsea 6.4.2+) intentionally made openin_any a no-op upstream
+// (`kpse_in_name_ok` always returns true; see texmf-dist/web2c/texmf.cnf).
+const TEXLIVE_2026_OR_NEWER = /TeX Live 20(2[6-9]|[3-9]\d)/.test(pdftexVersion);
+
+/** Extract raw + Flate-decompressed text streams from a PDF buffer for leak checks. */
+function pdfTextPayload(pdf: Buffer): string {
+  const parts = [pdf.toString("latin1")];
+  const startTok = Buffer.from("stream");
+  const endTok = Buffer.from("endstream");
+  let pos = 0;
+  while (pos < pdf.length) {
+    const s = pdf.indexOf(startTok, pos);
+    if (s < 0) break;
+    let bodyStart = s + startTok.length;
+    if (pdf[bodyStart] === 0x0d && pdf[bodyStart + 1] === 0x0a) bodyStart += 2;
+    else if (pdf[bodyStart] === 0x0a) bodyStart += 1;
+    const e = pdf.indexOf(endTok, bodyStart);
+    if (e < 0) break;
+    const raw = pdf.subarray(bodyStart, e);
+    try {
+      parts.push(inflateSync(raw).toString("latin1"));
+    } catch {
+      // Non-Flate stream; raw bytes are already included.
+    }
+    pos = e + endTok.length;
+  }
+  return parts.join("\n");
+}
 
 /** Strip escaped backslashes, then look for TeX primitives that read, write or retokenise. */
 const DANGEROUS = /\\(input|include|openin|openout|read|write18|write|catcode|immediate|csname)\b/;
@@ -246,17 +278,17 @@ describe.skipIf(!HAS_PDFLATEX)("full render with a TeX engine", () => {
     },
   );
 
-  it("renders a PDF and the engine refuses absolute \\input paths", async () => {
+  it("renders a PDF without leaking local files and enforces TeX engine confinement", async () => {
     const secret = join(dir, "secret.txt");
     writeFileSync(secret, "TOPSECRETMARKER");
-    let imported = "";
+    let importedBuf = Buffer.alloc(0);
     const ctx = fakeCtx({
       packId: "pdf",
       dataDir: dir,
       spawn: realSpawn as never,
       library: {
         importFile: (async (a: { sourcePath: string }) => {
-          imported = readFileSync(a.sourcePath, "latin1");
+          importedBuf = readFileSync(a.sourcePath);
           return artifactRef("pdf_real");
         }) as never,
       },
@@ -265,25 +297,62 @@ describe.skipIf(!HAS_PDFLATEX)("full render with a TeX engine", () => {
       { markdown: `# Hi\n\n$\\input{${secret}}$`, title: "T" },
       ctx,
     );
-    expect(imported.startsWith("%PDF")).toBe(true);
+    expect(importedBuf.subarray(0, 4).toString("latin1")).toBe("%PDF");
+    expect(pdfTextPayload(importedBuf)).not.toContain("TOPSECRETMARKER");
 
-    // The engine environment on its own: a direct \input of an absolute path fails.
+    // Engine environment checks on a direct TeX run:
     const work = mkdtempSync(join(dir, "eng-"));
-    writeFileSync(join(work, "t.tex"), `\\input{${secret}}\\bye`);
-    const r = spawnSync("pdftex", ["-interaction=nonstopmode", "t.tex"], {
+    const env = { PATH: process.env.PATH ?? "", HOME: dir, ...engineEnv(join(dir, "texmf"), work) };
+
+    // 1. openout_any=p refuses writes outside work on all TeX Live versions (including 2026+).
+    const outsideWrite = join(dir, "pwn.txt");
+    writeFileSync(
+      join(work, "out.tex"),
+      `\\newwrite\\f\\immediate\\openout\\f=${outsideWrite}\\immediate\\write\\f{pwn}\\immediate\\closeout\\f\\bye`,
+    );
+    const rOut = spawnSync("pdftex", ["-no-shell-escape", "-interaction=nonstopmode", "out.tex"], {
       cwd: work,
       encoding: "utf8",
-      env: { PATH: process.env.PATH ?? "", HOME: dir, ...engineEnv(join(dir, "texmf"), work) },
+      env,
     });
-    expect(`${r.stdout}${r.stderr}`).toMatch(/not reading from|I can't find file/i);
+    expect(`${rOut.stdout}${rOut.stderr}`).toMatch(/not writing to|I can't write on file/i);
+    expect(existsSync(outsideWrite)).toBe(false);
+
+    // 2. shell_escape=f + -no-shell-escape refuses \write18 shell execution.
+    const rceFile = join(dir, "rce.txt");
+    writeFileSync(join(work, "rce.tex"), `\\immediate\\write18{touch ${rceFile}}\\bye`);
+    spawnSync("pdftex", ["-no-shell-escape", "-interaction=nonstopmode", "rce.tex"], {
+      cwd: work,
+      encoding: "utf8",
+      env,
+    });
+    expect(existsSync(rceFile)).toBe(false);
+
+    // 3. On TeX Live <= 2025, openin_any=p also blocks direct \input of absolute paths.
+    //    (TeX Live 2026+ turned openin_any into a no-op upstream; reader + Lua filter block \input.)
+    if (!TEXLIVE_2026_OR_NEWER) {
+      writeFileSync(join(work, "t.tex"), `\\input{${secret}}\\bye`);
+      const rIn = spawnSync("pdftex", ["-interaction=nonstopmode", "t.tex"], {
+        cwd: work,
+        encoding: "utf8",
+        env,
+      });
+      expect(`${rIn.stdout}${rIn.stderr}`).toMatch(/not reading from|I can't find file/i);
+    }
   });
 });
 
 describe("md_to_pdf tool", () => {
   const tool = () => toolOf(pdfPack, "md_to_pdf");
 
-  it("exposes md_to_pdf and requires some markdown source", () => {
+  it("exposes md_to_pdf with annotations and longRunning and requires some markdown source", () => {
     expect(toolNames(pdfPack)).toEqual(["md_to_pdf"]);
+    expect(tool().longRunning).toBe(true);
+    expect(tool().annotations).toMatchObject({
+      readOnlyHint: false,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
     expect(tool().input.safeParse({}).success).toBe(false);
     expect(tool().input.safeParse({ markdown: "# x" }).success).toBe(true);
     expect(tool().input.safeParse({ artifact_id: "a1" }).success).toBe(true);

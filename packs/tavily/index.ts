@@ -90,7 +90,13 @@ export const provider = defineProvider({
         ...(typeof r.published_date === "string" ? { published_at: r.published_date } : {}),
         ...(typeof r.score === "number" ? { score: r.score } : {}),
       }));
-    return { results, provider: PROVIDER_ID, model: depth };
+    return {
+      results,
+      provider: PROVIDER_ID,
+      model: depth,
+      cost_usd: estimate(depth).usd,
+      cost_estimated: true,
+    };
   },
 });
 
@@ -149,7 +155,8 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 /**
  * A failed Tavily response as a CapabilityError: Tavily's own message (key
  * redacted, single line, capped). 401/403/429/432/433 (plan or usage limit)
- * and 5xx are retryable: such a search returned nothing.
+ * are retryable: such a search was refused before billing. Generic 5xx after a
+ * metered POST are non-retryable to avoid double-billing.
  */
 export async function httpError(res: Response, key: string): Promise<CapabilityError> {
   const s = res.status;
@@ -157,7 +164,8 @@ export async function httpError(res: Response, key: string): Promise<CapabilityE
   const retryAfter = Number(res.headers.get("retry-after"));
   const limit = s === 429 || s === 432 || s === 433;
   return new CapabilityError(`Tavily ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 403 || limit || s >= 500,
+    retryable: s === 401 || s === 403 || limit,
+    ...(s >= 500 ? { mayHaveCharged: true } : {}),
     status: s,
     code: limit ? "RATE_LIMITED" : s === 401 || s === 403 ? "AUTH_FAILED" : "PROVIDER_ERROR",
     ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),

@@ -37,6 +37,7 @@ const create = defineTool({
   name: "sandbox_create",
   description:
     "Start a cloud sandbox on E2B or Daytona (billed while it runs). Returns its sandbox_id for the other sandbox tools. E2B sandboxes stop after timeout_s; Daytona ones auto-stop after auto_stop_minutes idle. Destroy it with sandbox_destroy when done.",
+  tags: ["sandbox", "paid"],
   annotations: {
     title: "Start sandbox",
     destructiveHint: true,
@@ -69,6 +70,8 @@ const runCommand = defineTool({
   name: "sandbox_run_command",
   description:
     "Run a shell command in a cloud sandbox and return its exit code and output (each capped at 100k characters).",
+  tags: ["sandbox", "paid"],
+  longRunning: true,
   annotations: {
     title: "Run command in sandbox",
     destructiveHint: true,
@@ -94,6 +97,8 @@ const runCode = defineTool({
   name: "sandbox_run_code",
   description:
     "Run a Python or JavaScript snippet in a cloud sandbox and return its exit code and output.",
+  tags: ["sandbox", "paid"],
+  longRunning: true,
   annotations: {
     title: "Run code in sandbox",
     destructiveHint: true,
@@ -216,6 +221,7 @@ const docker = defineTool({
   name: "docker_run",
   description:
     "Run a shell command in a throwaway local Docker container (needs docker installed). The container sees only a fresh /work folder holding `files`; network is off unless the user allowed it; 1 GB memory, 1 CPU. Files listed in `collect` are saved from /work to the artifact library. The image must be in the allowedImages setting.",
+  longRunning: true,
   annotations: {
     title: "Run in local container",
     destructiveHint: true,

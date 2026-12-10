@@ -135,14 +135,15 @@ export async function dockerRun(ctx: PackContext, input: DockerRunInput): Promis
       "ALL",
       "--security-opt",
       "no-new-privileges",
-      // Run as the daemon's own user, not root: files the command leaves in
-      // /work stay owned by the daemon, which can then delete the run folder.
-      // That user has no home in the image, so HOME is /tmp (writable for
-      // everyone): pip falls back to a user install there and npm keeps its
-      // cache there. (No --read-only: commands may still write elsewhere.)
-      ...(typeof process.getuid === "function" && typeof process.getgid === "function"
-        ? ["--user", `${process.getuid()}:${process.getgid()}`, "--env", "HOME=/tmp"]
-        : []),
+      // Run as the daemon's own user on POSIX, or nobody (65534:65534) when
+      // getuid/getgid are unavailable (e.g. Windows), never root: files the
+      // command leaves in /work stay non-root owned, and HOME is /tmp.
+      "--user",
+      typeof process.getuid === "function" && typeof process.getgid === "function"
+        ? `${process.getuid()}:${process.getgid()}`
+        : "65534:65534",
+      "--env",
+      "HOME=/tmp",
       "-v",
       `${work}:/work`,
       "-w",
@@ -153,34 +154,52 @@ export async function dockerRun(ctx: PackContext, input: DockerRunInput): Promis
       "-c",
       input.command,
     ];
+    let containerStarted = false;
+    let containerCleaned = false;
+    const forceStopContainer = async () => {
+      if (!containerStarted || containerCleaned) return;
+      containerCleaned = true;
+      await ctx.spawn("docker", ["kill", name], { env, timeoutMs: 15_000 }).catch(() => {});
+      await ctx.spawn("docker", ["rm", "-f", name], { env, timeoutMs: 15_000 }).catch(() => {});
+    };
     let r: Awaited<ReturnType<PackContext["spawn"]>>;
     try {
-      r = await ctx.spawn("docker", args, {
-        env,
-        timeoutMs: input.timeoutS * 1000,
-        maxOutputBytes: 4 * 1024 * 1024,
-      });
-    } catch (err) {
-      if ((err as { code?: string }).code === "not_installed") {
-        throw new Error("docker is not installed on this machine (not found on the daemon's PATH)");
+      containerStarted = true;
+      try {
+        r = await ctx.spawn("docker", args, {
+          env,
+          timeoutMs: input.timeoutS * 1000,
+          maxOutputBytes: 4 * 1024 * 1024,
+        });
+      } catch (err) {
+        if ((err as { code?: string }).code === "not_installed") {
+          containerStarted = false;
+          throw new Error(
+            "docker is not installed on this machine (not found on the daemon's PATH)",
+          );
+        }
+        throw err;
       }
-      throw err;
+      if (r.timedOut || r.truncated || r.exitCode !== 0 || ctx.signal?.aborted) {
+        await forceStopContainer();
+      } else {
+        containerCleaned = true;
+      }
+      const files: { path: string; bytes: Uint8Array }[] = [];
+      for (const rel of input.collect ?? []) {
+        files.push({ path: rel, bytes: await collectFile(work, rel) });
+      }
+      return {
+        exit_code: r.exitCode,
+        stdout: capText(r.stdout),
+        stderr: capText(r.stderr),
+        ...(r.timedOut ? { timed_out: true } : {}),
+        ...(r.truncated ? { truncated: true } : {}),
+        files,
+      };
+    } finally {
+      await forceStopContainer();
     }
-    if (r.timedOut) {
-      await ctx.spawn("docker", ["kill", name], { env, timeoutMs: 15_000 }).catch(() => {});
-    }
-    const files: { path: string; bytes: Uint8Array }[] = [];
-    for (const rel of input.collect ?? []) {
-      files.push({ path: rel, bytes: await collectFile(work, rel) });
-    }
-    return {
-      exit_code: r.exitCode,
-      stdout: capText(r.stdout),
-      stderr: capText(r.stderr),
-      ...(r.timedOut ? { timed_out: true } : {}),
-      ...(r.truncated ? { truncated: true } : {}),
-      files,
-    };
   } finally {
     await rm(work, { recursive: true, force: true }).catch(() => {});
   }

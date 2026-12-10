@@ -279,9 +279,15 @@ const createCall = defineTool({
     const defaultPhoneNumberId = str(ctx.settings.defaultPhoneNumberId);
     checkSenderLock(
       ctx.settings.lockSender,
-      defaultAssistantId !== null && defaultPhoneNumberId !== null,
-      input.assistant_id !== undefined || input.phone_number_id !== undefined,
-      "assistant_id / phone_number_id",
+      defaultAssistantId !== null,
+      input.assistant_id !== undefined,
+      "assistant_id",
+    );
+    checkSenderLock(
+      ctx.settings.lockSender,
+      defaultPhoneNumberId !== null,
+      input.phone_number_id !== undefined,
+      "phone_number_id",
     );
     const assistantId = input.assistant_id ?? defaultAssistantId;
     const phoneNumberId = input.phone_number_id ?? defaultPhoneNumberId;

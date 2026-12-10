@@ -71,6 +71,8 @@ export function estimateEmbed(texts: readonly string[]) {
   return { usd: tokenUsd(tokensIn(chars)), basis: `${BASIS}, ${chars} input chars` };
 }
 const MAX_ERROR_BYTES = 16 * 1024;
+/** Most of a successful JSON response that is read; a larger one is refused. */
+const MAX_JSON_BYTES = 8 * 1024 * 1024;
 const MAX_ERROR_CHARS = 200;
 
 export const provider = defineProvider({
@@ -107,12 +109,28 @@ export const provider = defineProvider({
     }
     const max = input.max_chars ?? DEFAULT_MAX_CHARS;
     const truncated = data.content.length > max;
+    const dataUsage = (data.usage as { tokens?: unknown } | undefined)?.tokens;
+    const topUsage = j.usage as { total_tokens?: unknown; tokens?: unknown } | undefined;
+    const usedTokens =
+      typeof dataUsage === "number" && Number.isFinite(dataUsage) && dataUsage > 0
+        ? dataUsage
+        : typeof topUsage?.total_tokens === "number" &&
+            Number.isFinite(topUsage.total_tokens) &&
+            topUsage.total_tokens > 0
+          ? topUsage.total_tokens
+          : typeof topUsage?.tokens === "number" &&
+              Number.isFinite(topUsage.tokens) &&
+              topUsage.tokens > 0
+            ? topUsage.tokens
+            : tokensIn(data.content.length);
     return {
       url: typeof data.url === "string" && data.url ? data.url : input.url,
       ...(typeof data.title === "string" && data.title ? { title: data.title } : {}),
       content: truncated ? data.content.slice(0, max) : data.content,
       format,
       provider: PROVIDER_ID,
+      cost_usd: tokenUsd(usedTokens),
+      cost_estimated: true,
       ...(truncated ? { truncated: true } : {}),
     };
   },
@@ -162,7 +180,7 @@ export const rerankProvider = defineProvider({
     if (!(RERANK_MODELS as readonly string[]).includes(model)) {
       throw noModel("rerank", model, RERANK_MODELS);
     }
-    const key = await apiKey(ctx);
+    const key = await apiKey(ctx, "Jina Reranker");
     const topN = Math.min(input.top_n ?? input.documents.length, input.documents.length);
     const j = await postJson(ctx, URL_RERANK, key, {
       model,
@@ -186,7 +204,12 @@ export const rerankProvider = defineProvider({
     if (results.length === 0) {
       throw new CapabilityError("Jina Reranker returned no results.", { code: "BAD_RESPONSE" });
     }
-    return { results, model, provider: PROVIDER_ID, ...tokensOf(j) };
+    const tok = tokensOf(j);
+    const cost_usd =
+      tok.tokens_used !== undefined && tok.tokens_used > 0
+        ? tokenUsd(tok.tokens_used)
+        : estimateRerank(input.query, input.documents).usd;
+    return { results, model, provider: PROVIDER_ID, ...tok, cost_usd, cost_estimated: true };
   },
 });
 
@@ -215,7 +238,7 @@ export const embedProvider = defineProvider({
         code: "UNSUPPORTED_OPTION",
       });
     }
-    const key = await apiKey(ctx);
+    const key = await apiKey(ctx, "Jina Embeddings");
     const j = await postJson(ctx, URL_EMBED, key, {
       model,
       input: input.texts,
@@ -252,19 +275,26 @@ export const embedProvider = defineProvider({
         { code: "BAD_RESPONSE" },
       );
     }
+    const tok = tokensOf(j);
+    const cost_usd =
+      tok.tokens_used !== undefined && tok.tokens_used > 0
+        ? tokenUsd(tok.tokens_used)
+        : estimateEmbed(input.texts).usd;
     return {
       embeddings,
       model,
       dimensions: first.length,
       provider: PROVIDER_ID,
-      ...tokensOf(j),
+      ...tok,
+      cost_usd,
+      cost_estimated: true,
     };
   },
 });
 
-async function apiKey(ctx: PackContext): Promise<string> {
+async function apiKey(ctx: PackContext, who = "Jina Reader"): Promise<string> {
   if (!(await ctx.secrets.has(SECRET))) {
-    throw new CapabilityError(`Jina Reader is not set up: ${SECRET} is missing.`, {
+    throw new CapabilityError(`${who} is not set up: ${SECRET} is missing.`, {
       retryable: true,
       code: "NOT_CONFIGURED",
     });
@@ -273,21 +303,28 @@ async function apiKey(ctx: PackContext): Promise<string> {
 }
 
 async function readJson(res: Response, who = "Jina Reader"): Promise<Record<string, unknown>> {
+  const { bytes, truncated } = await readCapped(res, MAX_JSON_BYTES);
+  if (truncated) {
+    throw new CapabilityError(
+      `${who} sent a response larger than ${MAX_JSON_BYTES / 1024 / 1024} MB; it was not read.`,
+      { code: "BAD_RESPONSE" },
+    );
+  }
+  let j: unknown;
   try {
-    const j = await res.json();
-    return j && typeof j === "object" ? (j as Record<string, unknown>) : {};
+    j = JSON.parse(new TextDecoder().decode(bytes));
   } catch {
     throw new CapabilityError(`${who} returned a response that is not JSON.`, {
       code: "BAD_RESPONSE",
     });
   }
+  return j && typeof j === "object" ? (j as Record<string, unknown>) : {};
 }
 
 /**
- * A failed Reader response as a CapabilityError: Jina's own message (key
- * redacted, single line, capped). 401/402 (balance)/403/429/5xx are retryable:
- * another provider may fetch the page. Other 4xx (the page could not be read)
- * are not.
+ * A failed Jina response as a CapabilityError: Jina's own message (key
+ * redacted, single line, capped). Only 401/402 (balance)/403/429 are
+ * retryable: a 5xx after a metered POST may already have been billed.
  */
 export async function httpError(
   res: Response,
@@ -298,7 +335,8 @@ export async function httpError(
   const message = await errorMessage(res, key);
   const retryAfter = Number(res.headers.get("retry-after"));
   return new CapabilityError(`${who} ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 402 || s === 403 || s === 429 || s >= 500,
+    retryable: s === 401 || s === 402 || s === 403 || s === 429,
+    ...(s >= 500 ? { mayHaveCharged: true } : {}),
     status: s,
     code:
       s === 429
@@ -337,22 +375,34 @@ async function errorMessage(res: Response, key: string): Promise<string> {
 }
 
 async function readCappedText(res: Response, maxBytes: number): Promise<string> {
-  if (!res.body) return "";
+  return new TextDecoder().decode((await readCapped(res, maxBytes)).bytes);
+}
+
+/** Up to `maxBytes` of a body; `truncated` when there was more (the rest is not read). */
+async function readCapped(
+  res: Response,
+  maxBytes: number,
+): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!res.body) return { bytes: new Uint8Array(0), truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
     const room = maxBytes - total;
-    chunks.push(value.byteLength > room ? value.subarray(0, room) : value);
-    total += Math.min(value.byteLength, room);
-    if (total >= maxBytes) {
+    if (value.byteLength > room) {
+      chunks.push(value.subarray(0, room));
+      total = maxBytes;
+      truncated = true;
       await reader.cancel().catch(() => {});
       break;
     }
+    chunks.push(value);
+    total += value.byteLength;
   }
-  return new TextDecoder().decode(Buffer.concat(chunks));
+  return { bytes: Buffer.concat(chunks), truncated };
 }
 
 export default definePack({ providers: [provider, rerankProvider, embedProvider] });

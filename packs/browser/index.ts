@@ -9,7 +9,14 @@
 // credential and are never returned. Browserbase has no REST call to drive a
 // page inside a session (that is CDP only), so in-session navigation and
 // screenshots are offered for Steel only.
-import { type PackContext, definePack, defineTool, z } from "plughive/pack";
+import {
+  CapabilityError,
+  type PackContext,
+  definePack,
+  defineProvider,
+  defineTool,
+  z,
+} from "plughive/pack";
 import { arr, isPathSegment, num, obj, requestJson, scrub, str } from "./http.js";
 
 const BROWSERBASE = "https://api.browserbase.com/v1";
@@ -338,6 +345,72 @@ const steelRelease = defineTool({
   },
 });
 
+export const bbFetchProvider = defineProvider({
+  id: "browserbase",
+  capability: "web.fetch",
+  priority: 30,
+  setupHint: "set BROWSERBASE_API_KEY (https://www.browserbase.com/settings)",
+  isConfigured: (ctx) => ctx.secrets.has("BROWSERBASE_API_KEY"),
+  async run(input, ctx) {
+    if (input.model) {
+      throw new CapabilityError(`Browserbase Fetch has no model choice ("${input.model}").`, {
+        retryable: true,
+        code: "UNSUPPORTED_OPTION",
+      });
+    }
+    if (!(await ctx.secrets.has("BROWSERBASE_API_KEY"))) {
+      throw new CapabilityError("Browserbase is not set up: BROWSERBASE_API_KEY is missing.", {
+        retryable: true,
+        code: "NOT_CONFIGURED",
+      });
+    }
+    const wantHtml = input.format === "html";
+    let out: Record<string, unknown>;
+    try {
+      out = await bb(ctx, "POST", "/fetch", {
+        url: input.url,
+        format: wantHtml ? "raw" : "markdown",
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      const statusMatch = msg.match(/\bBrowserbase (\d{3})\b/);
+      const s = statusMatch ? Number(statusMatch[1]) : undefined;
+      if (s === 401 || s === 402 || s === 403 || s === 429) {
+        throw new CapabilityError(msg, {
+          retryable: true,
+          status: s,
+          code: s === 429 ? "RATE_LIMITED" : s === 402 ? "QUOTA_EXCEEDED" : "AUTH_FAILED",
+        });
+      }
+      throw new CapabilityError(msg, {
+        ...(s !== undefined ? { status: s } : {}),
+        ...(s !== undefined && s >= 500 ? { mayHaveCharged: true } : {}),
+        code: "PROVIDER_ERROR",
+      });
+    }
+    const raw =
+      typeof out.content === "string"
+        ? out.content
+        : out.content !== undefined && out.content !== null
+          ? JSON.stringify(out.content)
+          : null;
+    if (raw === null) {
+      throw new CapabilityError("Browserbase Fetch returned no page content.", {
+        code: "BAD_RESPONSE",
+      });
+    }
+    const max = Math.min(input.max_chars ?? 100_000, MAX_CONTENT_CHARS);
+    const truncated = raw.length > max;
+    return {
+      url: input.url,
+      content: truncated ? raw.slice(0, max) : raw,
+      format: wantHtml ? ("html" as const) : ("markdown" as const),
+      provider: "browserbase",
+      ...(truncated ? { truncated: true } : {}),
+    };
+  },
+});
+
 export default definePack({
   tools: [
     bbCreate,
@@ -349,4 +422,5 @@ export default definePack({
     steelScreenshot,
     steelRelease,
   ],
+  providers: [bbFetchProvider],
 });

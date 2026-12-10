@@ -243,6 +243,49 @@ describe("screenshot_url (fake browser)", () => {
     expect(fake.browser.close).toHaveBeenCalled();
   });
 
+  it("captures webp via Chromium CDP without sharp, falling back cleanly to PNG", async () => {
+    const webpBytes = Buffer.from("524946460000000057454250", "hex");
+    const fake = fakePlaywright();
+    const send = vi.fn(async () => ({ data: webpBytes.toString("base64") }));
+    const detach = vi.fn(async () => {});
+    Object.assign(fake.context, {
+      newCDPSession: vi.fn(async () => ({ send, detach })),
+    });
+    const { tool, ctx, save } = setup(fake);
+    await tool.run(
+      tool.input.parse({
+        url: "https://user:pass@example.com/secret?token=abc123#frag",
+        format: "webp",
+        full_page: true,
+      }),
+      ctx,
+    );
+    expect(send).toHaveBeenCalledWith("Page.captureScreenshot", {
+      format: "webp",
+      quality: 90,
+      captureBeyondViewport: true,
+    });
+    expect(detach).toHaveBeenCalled();
+    expect(save).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mime: "image/webp",
+        prompt: "https://example.com/secret",
+        meta: expect.objectContaining({ url: "https://example.com/secret", format: "webp" }),
+      }),
+    );
+
+    // Fallback to PNG when CDP fails or is unavailable
+    const fakeNoCdp = fakePlaywright();
+    const { tool: tool2, ctx: ctx2, save: save2 } = setup(fakeNoCdp);
+    await tool2.run(tool2.input.parse({ url: "https://example.com/", format: "webp" }), ctx2);
+    expect(save2).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mime: "image/png",
+        meta: expect.objectContaining({ format: "png" }),
+      }),
+    );
+  });
+
   it("explains a missing playwright package", async () => {
     const tool = makeScreenshotTool({
       loadPlaywright: async () => {

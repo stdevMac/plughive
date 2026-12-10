@@ -113,6 +113,22 @@ describe("memory pack manifest and tools", () => {
     expect(tool(memoryPack, "list_memories").annotations).toMatchObject({ readOnlyHint: true });
   });
 
+  it("creates the (collection_id, seq DESC) index on memories", async () => {
+    const { call, t } = setup({ vec: false });
+    await call("remember", { text: "indexed fact" });
+    const db = new Database(join(t.dataDir, "memory.db"), { readonly: true });
+    try {
+      const idx = db
+        .prepare(
+          "SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'memories'",
+        )
+        .all() as Array<{ name: string; sql: string | null }>;
+      expect(idx.some((i) => i.name === "memories_by_collection_seq")).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
   it("needs the cap:text.embed grant", async () => {
     const { router } = makeRouter({ provider: "fake", model: "m", dims: DIMS });
     const t = createTestContext({

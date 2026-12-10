@@ -17,7 +17,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { validAgentSocket } from "../../../packs/machines/index.js";
+import { tools as machinesTools, validAgentSocket } from "../../../packs/machines/index.js";
 import { buildSshArgs, hostKeyFilePath } from "../../../packs/machines/providers/ssh.js";
 import { hostKeyLineProblem } from "../../../packs/machines/shell.js";
 import type { MachineRecord } from "../../../packs/machines/state.js";
@@ -1128,6 +1128,41 @@ describe.skipIf(process.platform === "win32")("machines pack", () => {
       expect(r.ok).toBe(true);
       expect(readFileSync(join(repoDir, "deployed.txt"), "utf8")).toBe("deployed\n");
       rmSync(repoDir, { recursive: true, force: true });
+    });
+
+    it("refuses post_update in machine_add_repo without machine_run, requires replace=true, and marks destructive", async () => {
+      await addVps();
+      const denied = await requestScope.run({ allows: (t: string) => t !== "machine_run" }, () =>
+        fail("machine_add_repo", {
+          name: "api",
+          machine: "vps",
+          path: "/srv/api",
+          post_update: "id",
+        }),
+      );
+      expect(denied.message).toMatch(/machine_run/);
+
+      await ok("machine_add_repo", { name: "api", machine: "vps", path: "/srv/api" });
+      const dup = await fail("machine_add_repo", {
+        name: "api",
+        machine: "vps",
+        path: "/srv/api-v2",
+      });
+      expect(dup.message).toMatch(/replace=true/);
+      await ok("machine_add_repo", {
+        name: "api",
+        machine: "vps",
+        path: "/srv/api-v2",
+        replace: true,
+      });
+
+      const addDef = machinesTools.find((t) => t.name === "machine_add");
+      const addRepoDef = machinesTools.find((t) => t.name === "machine_add_repo");
+      expect(addDef?.annotations?.destructiveHint).toBe(true);
+      expect(addRepoDef?.annotations?.destructiveHint).toBe(true);
+      expect(
+        addDef?.description.split("the ssh-agent at the pack's sshAuthSock setting"),
+      ).toHaveLength(2);
     });
   });
 

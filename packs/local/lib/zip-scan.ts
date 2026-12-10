@@ -42,8 +42,12 @@ const MAX_XML_PART_UNCOMPRESSED = 64 * 1024 * 1024;
 const MAX_XML_PART_COMPRESSED = 128 * 1024 * 1024;
 const MAX_XML_SCAN_TOTAL = 256 * 1024 * 1024;
 /** How much of a part is read to decide whether it is XML. */
-const SNIFF_COMPRESSED = 4096;
-const SNIFF_BYTES = 512;
+const SNIFF_COMPRESSED = 16_384;
+const SNIFF_BYTES = 8192;
+/** How much of a standalone file is read to decide whether it carries XML/HTML markup. */
+const SNIFF_FILE_BYTES = 64 * 1024;
+/** Stop skipping pure leading whitespace after this many bytes (fail closed: treat as XML). */
+const MAX_LEAD_WS_SKIP = 1024 * 1024;
 
 const SIG_LOCAL = 0x04034b50;
 const SIG_CENTRAL = 0x02014b50;
@@ -175,14 +179,10 @@ function escapesRoot(dir: string, ref: string): boolean {
   return false;
 }
 
-/** Why an attribute points outside the package, or null. */
-function attrProblem(attr: string, raw: string, partDir: string): string | null {
+/** Why a single URL/path reference points outside the package, or null. */
+function localUrlProblem(raw: string, partDir: string, attrName?: string): string | null {
   const v = refValue(raw);
-  const name = attr.toLowerCase();
-  const local = name.slice(name.lastIndexOf(":") + 1);
-  // Only reference attributes are loaded; others (Excel's <x15ac:absPath
-  // url="\\server\..."> records where the file was saved) are not.
-  if (!REF_ATTRS.has(local)) return null;
+  const local = attrName ? attrName.slice(attrName.lastIndexOf(":") + 1) : "";
   if (
     v.includes("file:") ||
     v.startsWith("\\\\") ||
@@ -192,7 +192,7 @@ function attrProblem(attr: string, raw: string, partDir: string): string | null 
     v.startsWith("/\\")
   )
     return "a file:// or UNC reference";
-  if (name === "xml:base") {
+  if (attrName === "xml:base") {
     return v === "" || /^https?:\/\//.test(v)
       ? null
       : "an xml:base that moves relative references outside the package";
@@ -209,7 +209,7 @@ function attrProblem(attr: string, raw: string, partDir: string): string | null 
   if (v.startsWith("/") || v.startsWith("\\")) return "an absolute local path";
   // ODF xlink:href is relative to the document's folder, not the package:
   // any "../" reaches the file system beside it.
-  if (name === "xlink:href") {
+  if (attrName === "xlink:href") {
     return v.split(/[/\\]/).includes("..")
       ? 'a reference outside the document (a ".." segment)'
       : null;
@@ -218,11 +218,139 @@ function attrProblem(attr: string, raw: string, partDir: string): string | null 
   return null;
 }
 
+/** Check every candidate URL in an HTML srcset / imagesrcset attribute. */
+function srcsetProblem(raw: string, partDir: string): string | null {
+  const value = decodeEntities(raw);
+  let i = 0;
+  const n = value.length;
+  while (i < n) {
+    while (i < n && (value[i] === "," || /\s/.test(value[i] as string))) i++;
+    if (i >= n) return null;
+    const start = i;
+    if (value.slice(i, i + 5).toLowerCase() === "data:") {
+      while (i < n && !/\s/.test(value[i] as string)) i++;
+    } else {
+      while (i < n && !/[\s,]/.test(value[i] as string)) i++;
+    }
+    const problem = localUrlProblem(value.slice(start, i), partDir);
+    if (problem) return `${problem} in srcset`;
+    while (i < n && /\s/.test(value[i] as string)) {
+      i++;
+      const d = i;
+      while (i < n && !/[\s,]/.test(value[i] as string)) i++;
+      if (i === d) break;
+    }
+  }
+  return null;
+}
+
+/** Decode CSS backslash escapes (hex codepoints and literal escapes) so \66 ile: is visible. */
+function decodeCssEscapes(css: string): string {
+  return css
+    .replace(/\\([0-9a-fA-F]{1,6})[ \t\r\n\f]?/g, (_m, hex: string) => {
+      const cp = Number.parseInt(hex, 16);
+      return cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : "";
+    })
+    .replace(/\\([^\r\n\f])/g, "$1");
+}
+
+function cssStringEnd(s: string, i: number): number {
+  const q = s[i];
+  let j = i + 1;
+  while (j < s.length && s[j] !== q && s[j] !== "\n") j++;
+  return Math.min(j + 1, s.length);
+}
+
+function cssCallEnd(s: string, i: number): number {
+  let depth = 1;
+  let j = i;
+  while (j < s.length) {
+    const c = s[j];
+    if (c === '"' || c === "'") {
+      j = cssStringEnd(s, j);
+      continue;
+    }
+    if (c === "(") depth++;
+    else if (c === ")" && --depth === 0) return j;
+    j++;
+  }
+  return s.length;
+}
+
+/** Check a CSS stylesheet or style="" attribute for local/file/UNC URLs and @import. */
+function cssProblem(rawCss: string, partDir: string): string | null {
+  let css = rawCss.replace(/\/\*[\s\S]*?\*\//g, " ");
+  const open = css.indexOf("/*");
+  if (open >= 0) css = css.slice(0, open);
+  css = decodeCssEscapes(css);
+
+  for (const m of css.matchAll(/@import\s+(?:url\(\s*)?(?:"([^"]*)"|'([^']*)'|([^\s;)]+))/gi)) {
+    const target = (m[1] ?? m[2] ?? m[3] ?? "").trim();
+    if (!target || target.startsWith("#")) continue;
+    const problem = localUrlProblem(target, partDir);
+    if (problem) return `${problem} in CSS @import`;
+  }
+
+  const fn = /(?:-webkit-)?(?:url|image-set|image|cross-fade|src)\(/gi;
+  for (let m = fn.exec(css); m !== null; m = fn.exec(css)) {
+    const argStart = m.index + m[0].length;
+    const close = cssCallEnd(css, argStart);
+    const args = css.slice(argStart, close);
+    const isUrl = /^(?:-webkit-)?url\($/i.test(m[0]);
+    const candidates: string[] = [];
+    if (isUrl) {
+      const t = args.trim();
+      const q = t[0];
+      if (q === '"' || q === "'") {
+        const end = cssStringEnd(t, 0);
+        candidates.push(t.slice(1, t[end - 1] === q ? end - 1 : end));
+      } else {
+        candidates.push(t);
+      }
+    } else {
+      for (let j = 0; j < args.length; j++) {
+        if (args[j] === '"' || args[j] === "'") {
+          const end = cssStringEnd(args, j);
+          candidates.push(args.slice(j + 1, args[end - 1] === args[j] ? end - 1 : end));
+          j = end - 1;
+        }
+      }
+    }
+    for (const cand of candidates) {
+      const t = cand.trim();
+      if (!t || t.startsWith("#")) continue;
+      const problem = localUrlProblem(t, partDir);
+      if (problem) return `${problem} in CSS url()`;
+    }
+  }
+  return null;
+}
+
+/** Why an attribute points outside the package, or null. */
+function attrProblem(attr: string, raw: string, partDir: string): string | null {
+  const name = attr.toLowerCase();
+  const local = name.slice(name.lastIndexOf(":") + 1);
+  if (local === "srcdoc") return "a srcdoc attribute (nested HTML document)";
+  if (local === "srcset" || local === "imagesrcset") return srcsetProblem(raw, partDir);
+  if (local === "style") return cssProblem(decodeEntities(raw), partDir);
+  // Only reference attributes are loaded; others (Excel's <x15ac:absPath
+  // url="\\server\..."> records where the file was saved) are not.
+  if (!REF_ATTRS.has(local)) return null;
+  return localUrlProblem(raw, partDir, name);
+}
+
 // ---------------------------------------------------------------------------
 // XML decoding
 // ---------------------------------------------------------------------------
 
-/** Does this start of a part look like XML (or markup an XML parser would read)? */
+/** Markup signatures LibreOffice may sniff even after leading text or whitespace. */
+const XML_OR_HTML_MARKER =
+  /(?:<\?xml\b|<!(?:doctype|entity)\b|<(?:html|head|body|svg|style|iframe|object|embed|link|img|script|meta|base|office:document|w:worddocument|workbook|spreadsheet)\b)/i;
+
+const isAsciiWsByte = (b: number | undefined) =>
+  b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d || b === 0x0c;
+
+/** Does this start of a part look like XML or HTML markup a converter could sniff? */
 function looksLikeXml(b: Buffer): boolean {
   if (b.length >= 2) {
     const a = b[0];
@@ -233,8 +361,12 @@ function looksLikeXml(b: Buffer): boolean {
     if (a === 0x4c && c === 0x6f && b[2] === 0xa7 && b[3] === 0x94) return true; // EBCDIC "<?xm"
   }
   let i = b[0] === 0xef && b[1] === 0xbb && b[2] === 0xbf ? 3 : 0;
-  while (i < b.length && (b[i] === 0x20 || b[i] === 0x09 || b[i] === 0x0a || b[i] === 0x0d)) i++;
-  return b[i] === 0x3c;
+  while (i < b.length && isAsciiWsByte(b[i])) i++;
+  if (b[i] === 0x3c) return true;
+  if (i < b.length) {
+    return XML_OR_HTML_MARKER.test(b.subarray(i).toString("utf8"));
+  }
+  return false;
 }
 
 const EIGHT_BIT_ENCODINGS =
@@ -589,6 +721,14 @@ function scanXmlText(ctx: XmlScanContext, text: string): void {
       const { value, next } = readCharData(text, i);
       addInstrText(ctx, value);
       i = next;
+    } else if (local.toLowerCase() === "style" && text[end - 1] !== "/") {
+      const closeRe = /<\/[sS][tT][yY][lL][eE]/g;
+      closeRe.lastIndex = i;
+      const m = closeRe.exec(text);
+      const cssEnd = m ? m.index : n;
+      const problem = cssProblem(decodeEntities(text.slice(i, cssEnd)), ctx.dir);
+      if (problem) ctx.fail(problem);
+      i = cssEnd;
     }
   }
   // Fields left open at the end of the part are checked as they stand.
@@ -655,7 +795,7 @@ export function looksLikeZip(path: string): boolean {
   }
 }
 
-/** Does this file start like an XML document (any encoding mark)? */
+/** Does this file start like an XML/HTML document (scanning past arbitrary leading whitespace)? */
 export function looksLikeXmlFile(path: string): boolean {
   let fd: number;
   try {
@@ -664,9 +804,37 @@ export function looksLikeXmlFile(path: string): boolean {
     return false;
   }
   try {
-    const head = Buffer.alloc(Math.min(fstatSync(fd).size, SNIFF_BYTES));
+    const size = fstatSync(fd).size;
+    if (size === 0) return false;
+    const head = Buffer.alloc(Math.min(size, SNIFF_FILE_BYTES));
     readAt(fd, head, 0);
-    return head.length > 0 && looksLikeXml(head);
+    if (looksLikeXml(head)) return true;
+
+    // If the entire initial prefix was ASCII whitespace (padding attack),
+    // keep advancing until the first non-whitespace byte (fail closed if
+    // whitespace exceeds MAX_LEAD_WS_SKIP).
+    let pos = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf ? 3 : 0;
+    while (pos < head.length && isAsciiWsByte(head[pos])) pos++;
+    if (pos < head.length) return false;
+
+    let offset = head.length;
+    const chunk = Buffer.alloc(SNIFF_FILE_BYTES);
+    while (offset < size && offset < MAX_LEAD_WS_SKIP) {
+      const toRead = Math.min(SNIFF_FILE_BYTES, size - offset);
+      const view = chunk.subarray(0, toRead);
+      readAt(fd, view, offset);
+      let j = 0;
+      while (j < toRead && isAsciiWsByte(view[j])) j++;
+      if (j < toRead) {
+        const winStart = offset + j;
+        const winLen = Math.min(SNIFF_FILE_BYTES, size - winStart);
+        const win = Buffer.alloc(winLen);
+        readAt(fd, win, winStart);
+        return looksLikeXml(win);
+      }
+      offset += toRead;
+    }
+    return offset < size;
   } finally {
     closeSync(fd);
   }

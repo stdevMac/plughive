@@ -104,6 +104,8 @@ export const provider = defineProvider({
     return {
       results,
       provider: PROVIDER_ID,
+      cost_usd: estimate(input.model, input.max_results).usd,
+      cost_estimated: true,
       ...(input.model ? { model: input.model } : {}),
       ...(typeof j.search_id === "string" ? { search_id: j.search_id } : {}),
     };
@@ -153,15 +155,16 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 
 /**
  * A failed Parallel response as a CapabilityError: Parallel's own message
- * (key redacted, single line, capped). 401/403/429/5xx are retryable: such a
- * search returned nothing.
+ * (key redacted, single line, capped). Only 401/403/429 are retryable: a 5xx
+ * after a metered POST may already have been billed.
  */
 export async function httpError(res: Response, key: string): Promise<CapabilityError> {
   const s = res.status;
   const message = await errorMessage(res, key);
   const retryAfter = Number(res.headers.get("retry-after"));
   return new CapabilityError(`Parallel ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 403 || s === 429 || s >= 500,
+    retryable: s === 401 || s === 403 || s === 429,
+    ...(s >= 500 ? { mayHaveCharged: true } : {}),
     status: s,
     code: s === 429 ? "RATE_LIMITED" : s === 401 || s === 403 ? "AUTH_FAILED" : "PROVIDER_ERROR",
     ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),

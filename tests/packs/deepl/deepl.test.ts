@@ -84,6 +84,8 @@ describe("deepl pack", () => {
       text: "Hallo Welt",
       detected_source_language: "EN",
       model: "quality_optimized",
+      cost_usd: 0.000275,
+      cost_estimated: true,
     });
   });
 
@@ -124,7 +126,7 @@ describe("deepl pack", () => {
       [429, true, "RATE_LIMITED"],
       [456, true, "QUOTA_EXCEEDED"],
       [529, true, "RATE_LIMITED"],
-      [500, true, "PROVIDER_ERROR"],
+      [500, false, "PROVIDER_ERROR"],
     ];
     for (const [status, retryable, code] of cases) {
       const { ctx } = setup([{ match: /deepl/, reply: () => json({ message: "nope" }, status) }]);

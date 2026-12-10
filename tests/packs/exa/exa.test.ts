@@ -132,7 +132,7 @@ describe("exa pack", () => {
       [400, false, "PROVIDER_ERROR"],
       [401, true, "AUTH_FAILED"],
       [429, true, "RATE_LIMITED"],
-      [503, true, "PROVIDER_ERROR"],
+      [503, false, "PROVIDER_ERROR"],
     ];
     for (const [status, retryable, code] of cases) {
       const { ctx } = setup([

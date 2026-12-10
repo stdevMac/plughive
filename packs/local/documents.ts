@@ -469,6 +469,27 @@ const SOFFICE_FILTER: Partial<Record<DocTarget, string>> = {
   html: "html:XHTML Writer File:UTF8",
 };
 
+/**
+ * Explicit LibreOffice import filter per declared DocType. Passing --infilter
+ * disables LibreOffice's content sniffing so HTML/XML disguised under a
+ * non-HTML extension cannot bypass sanitizeHtmlRefs().
+ */
+export const SOFFICE_INFILTER: Partial<Record<DocType, string>> = {
+  docx: "MS Word 2007 XML",
+  doc: "MS Word 97",
+  odt: "writer8",
+  rtf: "Rich Text Format",
+  html: "HTML (StarWriter)",
+  txt: "Text (encoded):UTF8",
+  xlsx: "Calc MS Excel 2007 XML",
+  xls: "MS Excel 97",
+  ods: "calc8",
+  csv: "Text - txt - csv (StarCalc):44,34,76,1",
+  pptx: "Impress MS PowerPoint 2007 XML",
+  ppt: "MS PowerPoint 97",
+  odp: "impress8",
+};
+
 // ---------------------------------------------------------------------------
 // LibreOffice hardening (untrusted documents)
 // ---------------------------------------------------------------------------
@@ -835,6 +856,19 @@ function sanitizeAttr(tag: string, name: string, raw: string): string | null {
   return value.includes("\\") ? "" : sanitizeCssUrls(value);
 }
 
+/**
+ * Find the next ASCII case-insensitive closing tag starting at `from` directly
+ * on `s`, avoiding `s.toLowerCase().indexOf(...)` which desynchronises indices
+ * when UTF-16 code units expand on lowercasing (e.g. U+0130 "İ" -> length 2).
+ */
+const CLOSE_SCRIPT_RE = /<\/[sS][cC][rR][iI][pP][tT]/g;
+const CLOSE_STYLE_RE = /<\/[sS][tT][yY][lL][eE]/g;
+
+function findAsciiCloseTag(s: string, re: RegExp, from: number): number {
+  re.lastIndex = from;
+  const m = re.exec(s);
+  return m ? m.index : -1;
+}
 /** Escape text for output; CSS URLs in it are neutralised too (fail closed). */
 const textOut = (t: string) => sanitizeCssUrls(t.replace(/</g, "&lt;"));
 
@@ -899,7 +933,7 @@ export function sanitizeHtmlRefs(html: string): string {
       continue;
     }
     if (name === "script") {
-      const e = s.toLowerCase().indexOf("</script", i);
+      const e = findAsciiCloseTag(s, CLOSE_SCRIPT_RE, i);
       const end = e < 0 ? -1 : readHtmlTag(s, e + 2).end;
       i = end < 0 ? n : end;
       continue;
@@ -916,7 +950,7 @@ export function sanitizeHtmlRefs(html: string): string {
     out += `<${name}${attrs}${tag.selfClosing ? " /" : ""}>`;
     if (name === "style" && !tag.selfClosing) {
       // Raw text up to </style>: kept only when it is plain CSS.
-      const e = s.toLowerCase().indexOf("</style", i);
+      const e = findAsciiCloseTag(s, CLOSE_STYLE_RE, i);
       const css = s.slice(i, e < 0 ? n : e);
       if (!/[\\<&]/.test(css)) out += sanitizeCssUrls(css);
       i = e < 0 ? n : e;
@@ -964,6 +998,8 @@ export async function convertWithSoffice(
   // hardened settings (macros off, links never updated, dead proxy).
   await writeLoProfile(profileDir);
   const profile = pathToFileURL(profileDir).href;
+  const infilter = SOFFICE_INFILTER[from];
+  if (!infilter) throw unsupported(`LibreOffice import filter for ${from}`);
   ctx.progress?.(0.2, "converting with LibreOffice");
   const r = await run(
     ctx,
@@ -973,6 +1009,7 @@ export async function convertWithSoffice(
       "--headless",
       "--norestore",
       "--nologo",
+      `--infilter=${infilter}`,
       "--convert-to",
       SOFFICE_FILTER[to] ?? to,
       "--outdir",

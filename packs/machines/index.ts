@@ -135,11 +135,11 @@ const machinesList = defineTool({
 const machineAdd = defineTool({
   name: "machine_add",
   description:
-    "Register an existing SSH host as a machine. Only hosts the user listed in the pack's allowedHosts setting can be registered, and identity_file must be listed in allowedIdentityFiles (both are set by the user in the dashboard; agents cannot change them). Auth is key-based only and EXPLICIT: give identity_file (a path to a private key the pack never reads), or opt in with use_agent=true (the ssh-agent at the pack's sshAuthSock setting) or use_default_keys=true (ssh's default ~/.ssh keys; only when the user turned on the allowDefaultKeys setting) (the ssh-agent at the pack's sshAuthSock setting). Without one of these the machine has no auth method and every connection is refused — the pack never falls back to default keys or an agent on its own. Passwords are not supported. The first connection trusts the host key (accept-new, recorded in the pack's own known_hosts); a changed key later fails. Pass replace=true to overwrite an existing registration (the same allow-lists apply). Optional host_key pins the host key instead: one known_hosts line (\"host keytype base64-key\"), for example what \"ssh-keyscan -t ed25519 host\" prints; with it the FIRST connection already requires that exact key (StrictHostKeyChecking=yes). Omit host_key, use_agent or use_default_keys on replace to clear them.",
+    "Register an existing SSH host as a machine. Only hosts the user listed in the pack's allowedHosts setting can be registered, and identity_file must be listed in allowedIdentityFiles (both are set by the user in the dashboard; agents cannot change them). Auth is key-based only and EXPLICIT: give identity_file (a path to a private key the pack never reads), or opt in with use_agent=true (the ssh-agent at the pack's sshAuthSock setting) or use_default_keys=true (ssh's default ~/.ssh keys; only when the user turned on the allowDefaultKeys setting). Without one of these the machine has no auth method and every connection is refused — the pack never falls back to default keys or an agent on its own. Passwords are not supported. The first connection trusts the host key (accept-new, recorded in the pack's own known_hosts); a changed key later fails. Pass replace=true to overwrite an existing registration (the same allow-lists apply). Optional host_key pins the host key instead: one known_hosts line (\"host keytype base64-key\"), for example what \"ssh-keyscan -t ed25519 host\" prints; with it the FIRST connection already requires that exact key (StrictHostKeyChecking=yes). Omit host_key, use_agent or use_default_keys on replace to clear them.",
   capability: "machine_add",
   annotations: {
     readOnlyHint: false,
-    destructiveHint: false,
+    destructiveHint: true,
     idempotentHint: true,
     openWorldHint: false,
   },
@@ -433,11 +433,11 @@ const machineGetFile = defineTool({
 const machineAddRepo = defineTool({
   name: "machine_add_repo",
   description:
-    'Register (or replace, by name) a git checkout on a machine for machine_update_repo: the folder path on the machine, an optional branch, and an optional post_update shell command run in that folder after the pull (e.g. "docker compose up -d --build"). repo_url and aliases are only used to look the repo up.',
+    'Register a git checkout on a machine for machine_update_repo: the folder path on the machine, an optional branch, and an optional post_update shell command run in that folder after the pull (e.g. "docker compose up -d --build"; requires machine_run permission for the caller). Pass replace=true to overwrite an existing repo of the same name. repo_url and aliases are only used to look the repo up.',
   capability: "machine_repo_add",
   annotations: {
     readOnlyHint: false,
-    destructiveHint: false,
+    destructiveHint: true,
     idempotentHint: true,
     openWorldHint: false,
   },
@@ -450,15 +450,26 @@ const machineAddRepo = defineTool({
       aliases: z.array(z.string().min(1).max(200)).max(32).default([]),
       branch: z.string().regex(BRANCH_PATTERN, "invalid branch name").optional(),
       post_update: z.string().min(1).max(8192).optional(),
+      replace: z.boolean().default(false),
     })
     .strict(),
   async run(input, ctx) {
+    if (input.post_update !== undefined && !(ctx.tools.allowedForCaller?.("machine_run") ?? true)) {
+      throw new Error(
+        "this caller is not allowed to use machine_run, so machine_add_repo refuses to set post_update " +
+          "(a stored post_update command executes remote shell code during machine_update_repo). " +
+          "Expose machine_run for this caller's profile or omit post_update.",
+      );
+    }
     const store = storeFor(ctx);
     const target = store.getMachine(input.machine);
     assertTargetAllowed(policyFrom(ctx), target.ssh, target.name);
     const now = new Date().toISOString();
     const repo = store.update((state) => {
       const idx = state.repos.findIndex((r) => r.name === input.name);
+      if (idx >= 0 && !input.replace) {
+        throw new Error(`repo "${input.name}" already exists; pass replace=true to overwrite it`);
+      }
       const rec: RepoRecord = {
         name: input.name,
         machine: input.machine,

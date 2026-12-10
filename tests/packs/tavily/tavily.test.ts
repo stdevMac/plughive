@@ -81,6 +81,8 @@ describe("tavily pack", () => {
     expect(out).toEqual({
       provider: "tavily",
       model: "advanced",
+      cost_usd: 0.016,
+      cost_estimated: true,
       results: [
         {
           title: "T",
@@ -132,7 +134,7 @@ describe("tavily pack", () => {
       [429, true, "RATE_LIMITED"],
       [432, true, "RATE_LIMITED"],
       [433, true, "RATE_LIMITED"],
-      [500, true, "PROVIDER_ERROR"],
+      [500, false, "PROVIDER_ERROR"],
     ];
     for (const [status, retryable, code] of cases) {
       const { ctx } = setup([

@@ -189,7 +189,7 @@ export const providers: readonly AnyProviderDefinition[] = [
         },
         ctx,
       );
-      return { ...r, model: IVC_MODEL };
+      return { ...r, model: IVC_MODEL, cost_usd: 0, cost_estimated: true };
     },
   }),
 ];

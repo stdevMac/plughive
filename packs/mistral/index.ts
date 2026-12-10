@@ -108,15 +108,22 @@ export const provider = defineProvider({
       .trim();
     const usage = j.usage_info as { pages_processed?: unknown } | undefined;
     const processed = usage?.pages_processed;
+    const pageCount =
+      typeof processed === "number" && Number.isInteger(processed) && processed >= 0
+        ? processed
+        : pages.length;
     return {
       text,
       format: "markdown" as const,
       provider: PROVIDER_ID,
-      pages:
-        typeof processed === "number" && Number.isInteger(processed) && processed >= 0
-          ? processed
-          : pages.length,
+      pages: pageCount,
       model: typeof j.model === "string" && j.model ? j.model : model,
+      ...(pageCount > 0
+        ? {
+            cost_usd: Math.round(pageCount * PRICE_PER_PAGE_USD * 1e6) / 1e6,
+            cost_estimated: true,
+          }
+        : {}),
     };
   },
 });
@@ -152,15 +159,16 @@ async function readJson(res: Response): Promise<Record<string, unknown>> {
 
 /**
  * A failed OCR response as a CapabilityError: Mistral's own message (key
- * redacted, single line, capped). 401/403/429/5xx are retryable: such a call
- * processed nothing.
+ * redacted, single line, capped). Only 401/403/429 are retryable: a 5xx after
+ * a metered POST may already have processed and billed the document.
  */
 export async function httpError(res: Response, key: string): Promise<CapabilityError> {
   const s = res.status;
   const message = await errorMessage(res, key);
   const retryAfter = Number(res.headers.get("retry-after"));
   return new CapabilityError(`Mistral ${s}${message ? `: ${message}` : ""}`, {
-    retryable: s === 401 || s === 403 || s === 429 || s >= 500,
+    retryable: s === 401 || s === 403 || s === 429,
+    ...(s >= 500 ? { mayHaveCharged: true } : {}),
     status: s,
     code: s === 429 ? "RATE_LIMITED" : s === 401 || s === 403 ? "AUTH_FAILED" : "PROVIDER_ERROR",
     ...(Number.isFinite(retryAfter) && retryAfter > 0 ? { retryAfterMs: retryAfter * 1000 } : {}),

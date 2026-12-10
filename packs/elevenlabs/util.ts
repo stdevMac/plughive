@@ -175,4 +175,6 @@ export interface AudioResult {
   provider: "elevenlabs";
   characters_used?: number;
   song_id?: string;
+  cost_usd?: number;
+  cost_estimated?: boolean;
 }

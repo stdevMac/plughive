@@ -69,6 +69,10 @@ const MUST_BE_PAID = [
   "google_directions",
   "mapbox_geocode",
   "mapbox_directions",
+  // sandbox: cloud sandboxes bill while running
+  "sandbox_create",
+  "sandbox_run_command",
+  "sandbox_run_code",
   // already tagged before this table existed; kept so a refactor cannot drop them
   "fal_run",
   "fal_train_lora",
@@ -99,8 +103,9 @@ describe("pack tool tags", () => {
   it("tags every direct billed tool paid and every sending tool sends", async () => {
     const h = await loadBuiltinPacks();
     try {
-      // x402 is disabled until enabled explicitly; its tools must be tagged too.
+      // x402 and sandbox are disabled until enabled explicitly; their tools must be tagged too.
       await h.loader.enable("x402");
+      await h.loader.enable("sandbox");
       const byName = new Map(h.registry.list().map((t) => [t.name, t]));
       for (const name of MUST_BE_PAID) {
         const t = byName.get(name);

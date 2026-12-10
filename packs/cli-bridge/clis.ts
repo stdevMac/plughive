@@ -428,6 +428,15 @@ const modelArgs = (flag: string, model?: string): string[] => {
   return m ? [`${flag}=${m}`] : [];
 };
 
+/**
+ * CLIs that enforce a true zero-tool / deny-all-unapproved-tools chat mode
+ * without leaving local file-read tools exposed under the user's HOME.
+ * Other CLIs (codex, gemini, agy, opencode) retain read-only file tools in
+ * their most restricted mode and require explicit opt-in via
+ * `allowReadOnlyChatTools: true` before serving untrusted `chat` prompts.
+ */
+export const STRICT_NO_TOOLS_CLIS: ReadonlySet<CliId> = new Set<CliId>(["claude", "copilot"]);
+
 export const CLIS: Record<CliId, CliSpec> = {
   claude: {
     id: "claude",
@@ -499,9 +508,9 @@ export const CLIS: Record<CliId, CliSpec> = {
       `-p=${prompt}`,
       "--output-format",
       "json",
-      // Chat mode: plan mode (read-only) and no slash-command expansion, so
-      // text inside the prompt cannot invoke a /command.
-      ...(opts?.noTools ? ["--mode", "plan", "--disable-slash-commands"] : []),
+      // Chat mode: plan mode (read-only), terminal sandbox, and no
+      // slash-command expansion so text inside the prompt cannot invoke a /command.
+      ...(opts?.noTools ? ["--mode", "plan", "--sandbox", "--disable-slash-commands"] : []),
       ...modelArgs("--model", model),
     ],
     parse: parseAgy,
@@ -532,10 +541,10 @@ export const CLIS: Record<CliId, CliSpec> = {
       `--prompt=${prompt}`,
       "--output-format",
       "json",
-      // Chat mode: no built-in MCP servers. Tools are never auto-allowed
-      // (--allow-all-tools is not passed), and in non-interactive mode an
-      // unapproved tool is denied, so the model cannot act.
-      ...(opts?.noTools ? ["--disable-builtin-mcps"] : []),
+      // Chat mode: no built-in MCP servers and no custom instructions. Tools
+      // are never auto-allowed (--allow-all-tools is not passed), and in
+      // non-interactive mode an unapproved tool is denied, so the model cannot act.
+      ...(opts?.noTools ? ["--disable-builtin-mcps", "--no-custom-instructions"] : []),
       ...modelArgs("--model", model),
     ],
     parse: parseCopilot,

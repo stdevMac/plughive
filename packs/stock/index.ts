@@ -286,6 +286,7 @@ const download = defineTool({
   name: "stock_download",
   description:
     "Download a Pexels photo or video, an Unsplash photo, or a Freesound preview (high-quality MP3) into the artifact library. The attribution is stored with the artifact and returned: credit the author as it says.",
+  longRunning: true,
   annotations: { title: "Download stock media", readOnlyHint: false, openWorldHint: true },
   input: z.object({
     provider: z.enum(["pexels", "unsplash", "freesound"]),

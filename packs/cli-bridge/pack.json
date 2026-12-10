@@ -49,9 +49,15 @@
       "chatCli": {
         "type": "string",
         "title": "CLI for chat",
-        "description": "CLI that answers the chat capability for other packs. It is used only after you also add cli-bridge to the chat preference order.",
+        "description": "CLI that answers the chat capability for other packs. Used only after you also add cli-bridge to the chat preference order. Only claude and copilot enforce strict zero-tools in chat mode; codex, gemini, agy and opencode also require enabling Allow read-only chat tools.",
         "enum": ["", "claude", "codex", "gemini", "agy", "opencode", "copilot"],
         "default": ""
+      },
+      "allowReadOnlyChatTools": {
+        "type": "boolean",
+        "title": "Allow read-only chat tools",
+        "description": "Opt in to using CLIs that keep read-only local file tools in chat mode (codex, gemini, agy, opencode). Off by default so untrusted chat text (web pages, emails) cannot read files under your HOME via prompt injection.",
+        "default": false
       }
     }
   }

@@ -255,10 +255,17 @@ describe("seo pack tools", () => {
       .mockResolvedValueOnce(
         jsonResponse({
           status_code: 20000,
+          cost: 0.02,
           tasks: [
             {
               result: [
-                { rank: 55, backlinks: 100, referring_domains: 12, backlinks_spam_score: 3 },
+                {
+                  rank: 55,
+                  backlinks: 100,
+                  referring_domains: 12,
+                  referring_domains_nofollow: 4,
+                  backlinks_spam_score: 3,
+                },
               ],
             },
           ],
@@ -291,7 +298,14 @@ describe("seo pack tools", () => {
       string,
       unknown
     >;
-    expect(plain).toMatchObject({ domain_rank: 55, total_backlinks: 100, referring_domains: 12 });
+    expect(plain).toMatchObject({
+      domain_rank: 55,
+      total_backlinks: 100,
+      referring_domains: 12,
+      referring_domains_nofollow: 4,
+      cost_usd: 0.02,
+    });
+    expect(plain).not.toHaveProperty("spam_referring_domains");
     expect(plain.list).toBeUndefined();
     expect(f).toHaveBeenCalledTimes(1);
 
@@ -319,8 +333,10 @@ describe("seo pack tools", () => {
   it("seo_onpage reports failed checks", async () => {
     const f = mockFetch({
       status_code: 20000,
+      cost: 0.002,
       tasks: [
         {
+          cost: 0.002,
           result: [
             {
               items: [
@@ -340,7 +356,12 @@ describe("seo pack tools", () => {
     const out = (await tool.run(
       tool.input.parse({ url: "https://example.com" }),
       fakeCtx({ packId: "seo", secrets: SECRETS, fetch: f as never }),
-    )) as { page_metrics: Record<string, unknown>; checks_failed: string[] };
+    )) as {
+      page_metrics: Record<string, unknown>;
+      checks_failed: string[];
+      raw?: unknown;
+      cost_usd?: number;
+    };
     expect(out.page_metrics).toMatchObject({
       title: "T",
       h1_count: 2,
@@ -348,6 +369,14 @@ describe("seo pack tools", () => {
       onpage_score: 91.5,
     });
     expect(out.checks_failed).toEqual(["seo_friendly_url"]);
+    expect(out.raw).toBeUndefined();
+    expect(out.cost_usd).toBe(0.002);
+
+    const withRaw = (await tool.run(
+      tool.input.parse({ url: "https://example.com", include_raw: true }),
+      fakeCtx({ packId: "seo", secrets: SECRETS, fetch: f as never }),
+    )) as { raw?: unknown };
+    expect(withRaw.raw).toMatchObject({ status_code: 200, onpage_score: 91.5 });
   });
 
   it("seo_onpage rejects non-http URLs", () => {

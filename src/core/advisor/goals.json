@@ -96,7 +96,7 @@
           ]
         },
         {
-          "need": "Grab source clips from the web",
+          "need": "Grab source clips or transcripts from the web",
           "optional": true,
           "options": [
             {
@@ -105,6 +105,14 @@
               "cost": "free",
               "local": true,
               "why": "Downloads clips you have the right to use from YouTube and other sites."
+            },
+            {
+              "needs": "key",
+              "id": "SUPADATA_API_KEY",
+              "pack": "supadata",
+              "cost": "free_tier",
+              "local": false,
+              "why": "Supadata fetches YouTube and podcast transcripts in the cloud via get_media_transcript."
             }
           ]
         },
@@ -269,6 +277,7 @@
         },
         {
           "need": "Research a company's website",
+          "capability": "web.search",
           "options": [
             {
               "needs": "key",
@@ -279,18 +288,36 @@
               "why": "Reads and searches websites so drafts are about the prospect's real business."
             },
             {
-              "needs": "login",
-              "id": "mounts/exa",
+              "needs": "key",
+              "id": "EXA_API_KEY",
+              "pack": "exa",
               "cost": "free_tier",
               "local": false,
-              "why": "Exa web search finds companies that match a description."
+              "why": "Exa semantic web search finds companies that match a description via search_web."
             },
             {
-              "needs": "login",
-              "id": "mounts/tavily",
+              "needs": "key",
+              "id": "TAVILY_API_KEY",
+              "pack": "tavily",
               "cost": "free_tier",
               "local": false,
-              "why": "Tavily web search with a free monthly allowance."
+              "why": "Tavily web search with a free monthly allowance via search_web."
+            },
+            {
+              "needs": "key",
+              "id": "BRAVE_API_KEY",
+              "pack": "brave",
+              "cost": "free_tier",
+              "local": false,
+              "why": "Brave Search API for fast web results via search_web."
+            },
+            {
+              "needs": "key",
+              "id": "PARALLEL_API_KEY",
+              "pack": "parallel",
+              "cost": "paid",
+              "local": false,
+              "why": "Parallel search with full markdown excerpts via search_web."
             }
           ]
         },
@@ -453,6 +480,7 @@
       "steps": [
         {
           "need": "Search and read web pages",
+          "capability": "web.search",
           "options": [
             {
               "needs": "login",
@@ -462,11 +490,12 @@
               "why": "Free, no key: answers questions about public GitHub repositories."
             },
             {
-              "needs": "login",
-              "id": "mounts/jina",
+              "needs": "key",
+              "id": "JINA_API_KEY",
+              "pack": "jina",
               "cost": "free_tier",
               "local": false,
-              "why": "Jina reads any page as clean text and searches the web."
+              "why": "Jina Reader fetches any page as clean markdown via fetch_web, plus embeddings and reranking."
             },
             {
               "needs": "key",
@@ -477,18 +506,36 @@
               "why": "Search, scrape, map and crawl whole sites."
             },
             {
-              "needs": "login",
-              "id": "mounts/exa",
+              "needs": "key",
+              "id": "EXA_API_KEY",
+              "pack": "exa",
               "cost": "free_tier",
               "local": false,
-              "why": "Exa semantic search for finding pages by meaning."
+              "why": "Exa semantic search for finding pages by meaning via search_web."
             },
             {
-              "needs": "login",
-              "id": "mounts/tavily",
+              "needs": "key",
+              "id": "TAVILY_API_KEY",
+              "pack": "tavily",
               "cost": "free_tier",
               "local": false,
-              "why": "Tavily search built for agents."
+              "why": "Tavily search built for agents via search_web."
+            },
+            {
+              "needs": "key",
+              "id": "BRAVE_API_KEY",
+              "pack": "brave",
+              "cost": "free_tier",
+              "local": false,
+              "why": "Brave Search API for fast web search via search_web."
+            },
+            {
+              "needs": "key",
+              "id": "PARALLEL_API_KEY",
+              "pack": "parallel",
+              "cost": "paid",
+              "local": false,
+              "why": "Parallel search with full markdown excerpts via search_web."
             },
             {
               "needs": "login",
@@ -501,6 +548,7 @@
         },
         {
           "need": "Read PDFs and scanned documents",
+          "capability": "document.parse",
           "optional": true,
           "options": [
             {
@@ -516,6 +564,29 @@
               "cost": "free",
               "local": true,
               "why": "Converts between Markdown, Word, HTML and PDF."
+            },
+            {
+              "needs": "key",
+              "id": "MISTRAL_API_KEY",
+              "pack": "mistral",
+              "cost": "paid",
+              "local": false,
+              "why": "Mistral OCR extracts clean markdown from complex PDFs and images via parse_document."
+            }
+          ]
+        },
+        {
+          "need": "Translate articles and documents",
+          "capability": "text.translate",
+          "optional": true,
+          "options": [
+            {
+              "needs": "key",
+              "id": "DEEPL_API_KEY",
+              "pack": "deepl",
+              "cost": "free_tier",
+              "local": false,
+              "why": "DeepL translates text with formality control via translate_text."
             }
           ]
         },

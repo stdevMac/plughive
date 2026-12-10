@@ -207,6 +207,55 @@ describe("web pack firecrawl tools", () => {
     expect(save).toHaveBeenCalledWith(expect.objectContaining({ tool: "firecrawl_scrape" }));
   });
 
+  it("firecrawl_scrape returns requested html, rawHtml, json and saves screenshot artifact while sanitizing stored URL", async () => {
+    const pngB64 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).toString("base64");
+    const f = vi.fn(async () =>
+      jsonResponse({
+        success: true,
+        data: {
+          markdown: "# Acme",
+          html: "<h1>Acme</h1>",
+          rawHtml: "<html><body><h1>Acme</h1></body></html>",
+          json: { price: 42 },
+          screenshot: `data:image/png;base64,${pngB64}`,
+          metadata: { title: "Acme", statusCode: 200 },
+        },
+      }),
+    );
+    const save = saveSpy();
+    const tool = toolOf(webPack, "firecrawl_scrape");
+    const out = (await tool.run(
+      tool.input.parse({
+        url: "https://acme.com/pricing?token=secret123",
+        formats: ["markdown", "html", "rawHtml", "json", "screenshot"],
+      }),
+      fakeCtx({
+        packId: "web",
+        secrets: SECRETS,
+        fetch: f as never,
+        library: { save: save as never },
+      }),
+    )) as Record<string, unknown>;
+    expect(out).toMatchObject({
+      html: "<h1>Acme</h1>",
+      rawHtml: "<html><body><h1>Acme</h1></body></html>",
+      json: { price: 42 },
+      screenshot_artifact: { id: "md_1" },
+    });
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(save).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        prompt: "https://acme.com/pricing",
+        meta: expect.objectContaining({ url: "https://acme.com/pricing" }),
+      }),
+    );
+    expect(save).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ kind: "image", mime: "image/png" }),
+    );
+  });
+
   it("firecrawl_scrape skips the artifact when there is no markdown", async () => {
     const f = vi.fn(async () =>
       jsonResponse({ success: true, data: { links: ["https://a.com/x"] } }),

@@ -334,14 +334,41 @@ describe("sandbox pack", () => {
       },
     });
     await h.call({ image: "alpine:3.20", command: "id" });
+    const i = seen.indexOf("--user");
+    expect(i).toBeGreaterThanOrEqual(0);
     if (typeof process.getuid === "function" && typeof process.getgid === "function") {
-      const i = seen.indexOf("--user");
-      expect(i).toBeGreaterThanOrEqual(0);
       expect(seen[i + 1]).toBe(`${process.getuid()}:${process.getgid()}`);
-      expect(seen[seen.indexOf("--env") + 1]).toBe("HOME=/tmp");
     } else {
-      expect(seen).not.toContain("--user");
+      expect(seen[i + 1]).toBe("65534:65534");
     }
+    expect(seen[seen.indexOf("--env") + 1]).toBe("HOME=/tmp");
+  });
+
+  it("falls back to --user 65534:65534 when getuid is unavailable and kills/removes container on truncation", async () => {
+    const spawns: readonly string[][] = [];
+    const origGetuid = process.getuid;
+    Object.defineProperty(process, "getuid", { value: undefined, configurable: true });
+    try {
+      const h = harness(sandboxPack, "sandbox", "docker_run", {
+        spawn: async (_bin, args) => {
+          (spawns as string[][]).push([...args]);
+          if (args[0] === "run") {
+            return { stdout: "cut", stderr: "", exitCode: 0, timedOut: false, truncated: true };
+          }
+          return { stdout: "", stderr: "", exitCode: 0, timedOut: false, truncated: false };
+        },
+      });
+      await h.call({ image: "alpine:3.20", command: "yes" });
+    } finally {
+      Object.defineProperty(process, "getuid", { value: origGetuid, configurable: true });
+    }
+    const runArgs = spawns[0] ?? [];
+    expect(runArgs[runArgs.indexOf("--user") + 1]).toBe("65534:65534");
+    expect(spawns.some((a) => a[0] === "kill")).toBe(true);
+    expect(spawns.some((a) => a[0] === "rm" && a[1] === "-f")).toBe(true);
+    expect(toolOf(sandboxPack, "sandbox_run_command").longRunning).toBe(true);
+    expect(toolOf(sandboxPack, "sandbox_run_code").longRunning).toBe(true);
+    expect(toolOf(sandboxPack, "docker_run").longRunning).toBe(true);
   });
 
   describe("collecting files the command left in /work", () => {

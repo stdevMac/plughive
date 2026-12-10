@@ -64,6 +64,7 @@ describe("media pack", () => {
       search_web: ["web.search", false],
       fetch_web: ["web.fetch", false],
       get_media_transcript: ["media.transcript", true],
+      list_providers: [undefined, false],
       list_media_providers: [undefined, false],
     };
     expect(mediaPack.tools).toHaveLength(Object.keys(expected).length);
@@ -176,6 +177,13 @@ describe("media pack", () => {
       capabilities: unknown[];
     };
     expect(one.capabilities).toHaveLength(1);
+
+    const alias = tool("list_providers");
+    const aliasOut = (await alias.run(
+      alias.input.parse({ capability: "chat" }),
+      mediaCtx(router, "list_providers"),
+    )) as { capabilities: unknown[] };
+    expect(aliasOut).toEqual(one);
   });
 });
 

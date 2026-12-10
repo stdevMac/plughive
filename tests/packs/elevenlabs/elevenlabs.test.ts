@@ -152,6 +152,8 @@ describe("elevenlabs_text_to_speech", () => {
       model: "eleven_multilingual_v2",
       provider: "elevenlabs",
       characters_used: 11,
+      cost_usd: 0.00088,
+      cost_estimated: true,
     });
     expect(h.saved[0]).toMatchObject({
       kind: "audio",

@@ -78,6 +78,8 @@ describe("brave pack", () => {
     });
     expect(out).toEqual({
       provider: "brave",
+      cost_usd: 0.005,
+      cost_estimated: true,
       results: [
         {
           title: "The MCP spec",

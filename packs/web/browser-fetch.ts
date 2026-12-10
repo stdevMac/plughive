@@ -20,6 +20,7 @@ import {
   installError,
   installGuards,
   makeGate,
+  sanitizeUrlForLog,
 } from "./screenshot.js";
 import { type Resolver, type UrlPolicy, checkUrl } from "./ssrf.js";
 
@@ -151,7 +152,12 @@ export async function browserFetch(
     });
     await installGuards(browserCtx, gate);
     const page = await browserCtx.newPage();
+    // Only the caller's page is fetched: any popup the page opens is closed.
+    browserCtx.on?.("page", (popup: { close(): Promise<void> }) => {
+      if (popup !== page) void popup.close().catch(() => {});
+    });
 
+    const safeUrl = sanitizeUrlForLog(input.url);
     let response: { status(): number } | null;
     try {
       response = await page.goto(input.url, { waitUntil: "load", timeout: 30_000 });
@@ -162,7 +168,7 @@ export async function browserFetch(
     }
     const status = response?.status();
     if (status !== undefined && status >= 400) {
-      throw new Error(`web.fetch: ${input.url} answered HTTP ${status}`);
+      throw new Error(`web.fetch: ${safeUrl} answered HTTP ${status}`);
     }
     // Give script-rendered pages a moment; a page that never goes idle is read as it is.
     await page.waitForLoadState?.("networkidle", { timeout: 5_000 }).catch(() => {});
@@ -202,7 +208,7 @@ export async function browserFetch(
     const finalUrl: unknown = page.url();
     const truncated = content.length > max;
     ctx.logger.info("browser fetched", {
-      url: input.url,
+      url: safeUrl,
       chars: content.length,
       blocked: blocked.length,
     });

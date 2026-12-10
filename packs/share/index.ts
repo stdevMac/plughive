@@ -206,6 +206,7 @@ const shareArtifact = defineTool({
   secrets: ["SHARE_S3_ACCESS_KEY_ID", "SHARE_S3_SECRET_ACCESS_KEY"],
   // A public link reaches whoever gets it, so ask_before_sending applies.
   tags: ["sends"],
+  longRunning: true,
   annotations: {
     title: "Share artifact link",
     destructiveHint: true,

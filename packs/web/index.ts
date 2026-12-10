@@ -2,7 +2,7 @@
 import { type PackContext, definePack, defineTool, z } from "plughive/pack";
 import { providers } from "./capabilities.js";
 import { FirecrawlClient } from "./firecrawl.js";
-import { makeScreenshotTool } from "./screenshot.js";
+import { makeScreenshotTool, sanitizeUrlForLog } from "./screenshot.js";
 
 const SECRETS = ["FIRECRAWL_API_KEY"] as const;
 // These tools call the billed Firecrawl API directly (not through the capability
@@ -56,6 +56,33 @@ function summarise(ref: ArtifactSummary): ArtifactSummary {
   return { id: ref.id, mime: ref.mime, url: ref.url };
 }
 
+function decodeScreenshotData(raw: string): { mime: string; bytes: Buffer } | null {
+  const dataUrl = raw.match(
+    /^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/i,
+  );
+  if (dataUrl) {
+    const mime =
+      (dataUrl[1] as string).toLowerCase() === "image/jpg"
+        ? "image/jpeg"
+        : (dataUrl[1] as string).toLowerCase();
+    const bytes = Buffer.from((dataUrl[2] as string).replace(/\s+/g, ""), "base64");
+    return bytes.byteLength > 0 ? { mime, bytes } : null;
+  }
+  if (/^(?:iVBOR|\/9j\/|UklGR|R0lGOD)[A-Za-z0-9+/=\s]+$/.test(raw)) {
+    const bytes = Buffer.from(raw.replace(/\s+/g, ""), "base64");
+    if (bytes.byteLength === 0) return null;
+    const mime = raw.startsWith("iVBOR")
+      ? "image/png"
+      : raw.startsWith("/9j/")
+        ? "image/jpeg"
+        : raw.startsWith("UklGR")
+          ? "image/webp"
+          : "image/gif";
+    return { mime, bytes };
+  }
+  return null;
+}
+
 const firecrawlScrape = defineTool({
   name: "firecrawl_scrape",
   description:
@@ -87,6 +114,7 @@ const firecrawlScrape = defineTool({
       excludeTags: input.exclude_tags,
     });
 
+    const safeUrl = sanitizeUrlForLog(input.url);
     let artifact: ArtifactSummary | null = null;
     if (doc.markdown) {
       const ref = await ctx.library.save({
@@ -95,9 +123,9 @@ const firecrawlScrape = defineTool({
         bytes: Buffer.from(doc.markdown, "utf8"),
         tool: "firecrawl_scrape",
         model: null,
-        prompt: input.url,
+        prompt: safeUrl,
         meta: {
-          url: input.url,
+          url: safeUrl,
           title: doc.metadata?.title ?? null,
           status_code: doc.metadata?.statusCode ?? null,
         },
@@ -105,14 +133,47 @@ const firecrawlScrape = defineTool({
       artifact = summarise(ref);
     }
 
-    ctx.logger.info("firecrawl scraped", { url: input.url, artifact: artifact?.id ?? null });
+    let screenshotArtifact: ArtifactSummary | null = null;
+    let screenshotUrl: string | undefined;
+    if (typeof doc.screenshot === "string" && doc.screenshot.trim() !== "") {
+      const decoded = decodeScreenshotData(doc.screenshot.trim());
+      if (decoded) {
+        const ref = await ctx.library.save({
+          kind: "image",
+          mime: decoded.mime,
+          bytes: decoded.bytes,
+          tool: "firecrawl_scrape",
+          model: null,
+          prompt: safeUrl,
+          meta: {
+            url: safeUrl,
+            title: doc.metadata?.title ?? null,
+            status_code: doc.metadata?.statusCode ?? null,
+          },
+        });
+        screenshotArtifact = summarise(ref);
+      } else if (/^https?:\/\//i.test(doc.screenshot.trim())) {
+        screenshotUrl = doc.screenshot.trim();
+      }
+    }
+
+    ctx.logger.info("firecrawl scraped", {
+      url: safeUrl,
+      artifact: artifact?.id ?? null,
+      ...(screenshotArtifact ? { screenshot_artifact: screenshotArtifact.id } : {}),
+    });
     return {
       url: input.url,
       title: doc.metadata?.title ?? null,
       markdown: doc.markdown ?? null,
+      ...(doc.html !== undefined ? { html: doc.html } : {}),
+      ...(doc.rawHtml !== undefined ? { rawHtml: doc.rawHtml } : {}),
+      ...(doc.json !== undefined ? { json: doc.json } : {}),
       links: Array.isArray(doc.links) ? doc.links : null,
       status_code: doc.metadata?.statusCode ?? null,
       artifact,
+      ...(screenshotArtifact ? { screenshot_artifact: screenshotArtifact } : {}),
+      ...(screenshotUrl ? { screenshot_url: screenshotUrl } : {}),
     };
   },
 });
@@ -239,7 +300,10 @@ const firecrawlCrawl = defineTool({
       });
       if (!submitted.id) throw new Error("Firecrawl submitCrawl returned no job id");
       jobId = submitted.id;
-      ctx.logger.info("crawl submitted", { url: input.url, job_id: jobId });
+      ctx.logger.info("crawl submitted", {
+        url: sanitizeUrlForLog(input.url as string),
+        job_id: jobId,
+      });
     }
 
     const deadline = Date.now() + input.poll_timeout_ms;
@@ -295,14 +359,15 @@ const firecrawlCrawl = defineTool({
 
     let artifact: ArtifactSummary | null = null;
     if (sections.length > 0) {
+      const safeCrawlUrl = input.url ? sanitizeUrlForLog(input.url) : null;
       const ref = await ctx.library.save({
         kind: "document",
         mime: "text/markdown",
         bytes: Buffer.from(sections.join("\n\n---\n\n"), "utf8"),
         tool: "firecrawl_crawl",
         model: null,
-        prompt: input.url ?? jobId,
-        meta: { url: input.url ?? null, job_id: jobId, pages: pages.length },
+        prompt: safeCrawlUrl ?? jobId,
+        meta: { url: safeCrawlUrl, job_id: jobId, pages: pages.length },
       });
       artifact = summarise(ref);
     }

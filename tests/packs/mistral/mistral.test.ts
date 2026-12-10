@@ -74,6 +74,8 @@ describe("mistral pack", () => {
       format: "markdown",
       pages: 2,
       model: "mistral-ocr-2505",
+      cost_usd: 0.008,
+      cost_estimated: true,
     });
   });
 
@@ -143,7 +145,7 @@ describe("mistral pack", () => {
         "RATE_LIMITED",
         "Requests rate limit exceeded",
       ],
-      [500, { object: "error", message: "oops" }, true, "PROVIDER_ERROR", "oops"],
+      [500, { object: "error", message: "oops" }, false, "PROVIDER_ERROR", "oops"],
     ];
     for (const [status, body, retryable, code, message] of cases) {
       const { ctx } = setup([{ match: /mistral/, reply: () => json(body, status) }]);

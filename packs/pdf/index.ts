@@ -18,9 +18,11 @@ import { randomUUID } from "node:crypto";
 //    replaced with its caption, so no image path or URL is ever opened;
 //  - the TeX engine itself is pinned to pdflatex and runs with
 //    `-no-shell-escape`, `shell_escape=f`, and kpathsea's paranoid file
-//    access (`openin_any=p`, `openout_any=p`: no absolute paths, no `..`,
-//    no dotfiles), with TEXMFHOME/TEXMFCONFIG/TEXMFVAR inside the pack's
-//    data directory instead of the user's home;
+//    access (`openout_any=p`: no absolute paths, no `..`, no dotfiles;
+//    `openin_any=p` is also set for TeX Live <= 2025, though TeX Live 2026+
+//    made `openin_any` a no-op upstream so reader + Lua filter isolation is
+//    what blocks `\input` on 2026+), with TEXMFHOME/TEXMFCONFIG/TEXMFVAR
+//    inside the pack's data directory instead of the user's home;
 //  - `markdown_path` is confined to the pack's data directory (symlinks
 //    included, re-checked after the file is opened), and `artifact_id`
 //    reads from the artifact library instead.
@@ -170,6 +172,14 @@ const mdToPdf = defineTool({
     "relative to the pack data directory. Images, math, raw TeX and raw HTML are not rendered " +
     "(math and raw snippets appear as literal text).",
   capability: "md_to_pdf",
+  annotations: {
+    title: "Render markdown to PDF",
+    readOnlyHint: false,
+    destructiveHint: false,
+    idempotentHint: false,
+    openWorldHint: false,
+  },
+  longRunning: true,
   tags: ["pdf", "document"],
   input: z
     .object({

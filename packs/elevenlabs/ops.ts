@@ -3,6 +3,13 @@
 // in the xi-api-key header only: never in a URL, a log line or an error.
 import type { PackContext, PackFetch } from "plughive/pack";
 import type { z } from "plughive/pack";
+import {
+  STT_PER_SECOND,
+  TTS_PER_CHAR,
+  estimateMusic,
+  estimateSoundEffect,
+  estimateTranscribe,
+} from "./estimates.js";
 import type {
   dubSchema,
   getDubSchema,
@@ -120,6 +127,7 @@ async function saveAudio(
   model: string,
   prompt: string,
   meta: Record<string, unknown>,
+  costUsd: number | null = null,
 ) {
   const kind = mime.startsWith("video/") ? "video" : "audio";
   const ref = await ctx.library.save({
@@ -129,7 +137,7 @@ async function saveAudio(
     tool,
     model,
     prompt,
-    costUsd: null,
+    costUsd,
     meta,
   });
   return { id: ref.id, url: ref.url, mime: ref.mime };
@@ -277,6 +285,9 @@ export async function textToSpeech(
   const raw = await readCapped(res, MAX_AUDIO_BYTES);
   if (raw.byteLength === 0)
     throw new ElevenError("ElevenLabs returned no audio. Check the text and voice id, then retry.");
+  const chars = intHeader(res, "character-cost") ?? input.text.length;
+  const ttsRate = TTS_PER_CHAR[model];
+  const costUsd = ttsRate !== undefined ? Math.round(ttsRate * chars * 1e6) / 1e6 : null;
   const art = await saveAudio(
     ctx,
     tool,
@@ -288,12 +299,14 @@ export async function textToSpeech(
       voice,
       format: wav ? "wav" : "mp3",
     },
+    costUsd,
   );
   return {
     artifacts: [art],
     model,
     provider: "elevenlabs",
-    characters_used: intHeader(res, "character-cost") ?? input.text.length,
+    characters_used: chars,
+    ...(costUsd !== null ? { cost_usd: costUsd, cost_estimated: true } : {}),
   };
 }
 
@@ -321,6 +334,7 @@ export async function soundEffect(
   const raw = await readCapped(res, MAX_AUDIO_BYTES);
   if (raw.byteLength === 0)
     throw new ElevenError("ElevenLabs returned no audio. Rephrase the prompt and retry.");
+  const sfxCost = estimateSoundEffect({ duration_seconds: input.duration_seconds }).usd;
   const art = await saveAudio(
     ctx,
     tool,
@@ -329,12 +343,15 @@ export async function soundEffect(
     model,
     input.prompt,
     { duration_seconds: input.duration_seconds ?? null },
+    sfxCost,
   );
   const used = intHeader(res, "character-cost");
   return {
     artifacts: [art],
     model,
     provider: "elevenlabs",
+    cost_usd: sfxCost,
+    cost_estimated: true,
     ...(used ? { characters_used: used } : {}),
   };
 }
@@ -422,15 +439,26 @@ export async function music(
   if (raw.byteLength === 0)
     throw new ElevenError("ElevenLabs returned no audio. Rephrase the prompt and retry.");
   const songId = res.headers.get("song-id") ?? undefined;
-  const art = await saveAudio(ctx, tool, raw, "audio/mpeg", model, input.prompt, {
-    duration_seconds: input.duration_seconds ?? null,
-    instrumental: input.instrumental ?? false,
-    ...(songId ? { song_id: songId } : {}),
-  });
+  const musicCost = estimateMusic({ model, duration_seconds: input.duration_seconds })?.usd ?? null;
+  const art = await saveAudio(
+    ctx,
+    tool,
+    raw,
+    "audio/mpeg",
+    model,
+    input.prompt,
+    {
+      duration_seconds: input.duration_seconds ?? null,
+      instrumental: input.instrumental ?? false,
+      ...(songId ? { song_id: songId } : {}),
+    },
+    musicCost,
+  );
   return {
     artifacts: [art],
     model,
     provider: "elevenlabs",
+    ...(musicCost !== null ? { cost_usd: musicCost, cost_estimated: true } : {}),
     ...(songId ? { song_id: songId } : {}),
   };
 }
@@ -812,12 +840,26 @@ export async function transcribe(input: z.infer<typeof transcribeSchema>, ctx: P
     throw new ElevenError(
       "ElevenLabs returned no transcript. Check the audio has speech and retry.",
     );
+  const sttRate = STT_PER_SECOND[model];
+  let costUsd: number | undefined;
+  if (sttRate !== undefined) {
+    const wordEnd = Array.isArray(r.words)
+      ? r.words.reduce((acc, w) => Math.max(acc, typeof w.end === "number" ? w.end : 0), 0)
+      : 0;
+    if (wordEnd > 0) {
+      costUsd = Math.round(sttRate * wordEnd * 1e6) / 1e6;
+    } else {
+      const est = await estimateTranscribe({ artifact_id: input.artifact_id, model }, ctx);
+      if (est) costUsd = est.usd;
+    }
+  }
   return {
     text: r.text.trim(),
     ...(r.language_code ? { language: r.language_code } : {}),
     ...(wantSegments && Array.isArray(r.words) ? { segments: toSegments(r.words) } : {}),
     model,
     provider: "elevenlabs" as const,
+    ...(costUsd !== undefined ? { cost_usd: costUsd, cost_estimated: true } : {}),
   };
 }
 

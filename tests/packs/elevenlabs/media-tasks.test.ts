@@ -187,6 +187,8 @@ describe("elevenlabs voice.clone", () => {
       provider: "elevenlabs",
       model: "instant-voice-clone",
       requires_verification: false,
+      cost_usd: 0,
+      cost_estimated: true,
     });
   });
 

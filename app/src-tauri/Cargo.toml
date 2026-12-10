@@ -1,6 +1,6 @@
 [package]
 name = "plughive-app"
-version = "0.1.0"
+version = "0.2.0"
 description = "PlugHive tray app for macOS, Windows and Linux"
 edition = "2021"
 rust-version = "1.90"

@@ -4,6 +4,44 @@ All notable changes are listed here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.2.0
+
+### Security
+
+- **Daemon lock & shutdown integrity:** Added an exclusive `$PLUGHIVE_HOME/.daemon.lock` (`O_CREAT|O_EXCL|O_NOFOLLOW`, `0600`, stale dead-PID recovery) acquired before opening SQLite databases or recovering jobs, plus full resource cleanup on mid-boot failure (`EADDRINUSE`).
+- **Log, job, and secret-file hygiene:** Wired the secret redactor directly into pino log output and job queue `input_json`/`checkpoint_json`; kept `PLUGHIVE_*_FILE` values out of `process.env`; stripped daemon credentials from secret-service probe child processes.
+- **Persistent hashed dashboard sessions:** Browser sessions now persist across daemon restarts as SHA-256 digests only (never raw cookies) in `0600` `$PLUGHIVE_HOME/sessions.json` with atomic `O_NOFOLLOW` writes and automatic expiry pruning.
+- **Loopback-only 1-click client connect & SSRF-safe key verification:** Gated `/api/clients` strictly to loopback binds with allowlisted client IDs and profile checks, and restricted `POST /api/secrets/:pack/:name/test` to hardcoded official HTTPS verification endpoints with redirects disabled and candidate values scrubbed from responses.
+- **Tauri external link allowlist:** Restricted desktop deep links in `is_external_link()` to `http`, `https`, `mailto`, `cursor://anysphere.cursor-deeplink/mcp/install`, and `vscode:mcp/install`.
+- **Constant-time x402 EVM cryptography:** Replaced hand-rolled secp256k1/keccak256 in `packs/x402` with audited `@noble/curves` and `@noble/hashes`.
+- **LibreOffice, local engines, PDF, and archive hardening:** Added explicit `--infilter` per document type, expanded XML/CSS/HTML reference scanning with UTF-16-safe ASCII tag matching, allowlisted local model IDs (`parakeet-mlx`, `hex`, `whisperx`, `rembg`) with path-traversal rejection, validated `tar`/`unzip` archive entry types before extraction, required approval for `uv` installs, and required non-empty `allowed_user_ids` for Telegram group chat approvals.
+- **Pack & mount safety:** Dynamically reserved all bundled pack secret names against user-pack/mount squatting; required `machine_run` permission for `machine_add_repo` `post_update` hooks and explicit `replace: true` to overwrite repos; gated read-only-tool CLIs in `cli-bridge` `chat` capability behind `allowReadOnlyChatTools`; added `destructiveHint: true` to shell/repo/agent CLI tools; included full command/args/env in `enable_mount` approval reasons; blocked non-local plain `http://` OAuth user mounts.
+
+### Added
+
+- **11 MCP client connectors with comment-preserving JSONC:** Added `vscode`, `windsurf`, `zed`, `opencode`, `gemini-cli`, and `antigravity` alongside `claude-desktop`, `claude-code`, `cursor`, `codex`, and `hermes`, with `--access-key-env`, Cursor/VS Code 1-click install deeplinks, and byte-preserving JSONC editing.
+- **Built-in `plughive bridge`:** Added a zero-dependency stdio ↔ Streamable HTTP MCP bridge for stdio-only clients (used automatically by Claude Desktop on permanent installs, falling back to pinned `mcp-remote@0.16.7` on ephemeral `npx` caches).
+- **In-dashboard 1-click setup & inline Goal Plans:** Added 1-click client connect/disconnect (`GET/POST /api/clients`), inline "Save & Test" API key verification (`POST /api/secrets/:pack/:name/test`), inline OAuth/install/enable controls in `GoalPlan`, live `event: agent` SSE updates, copyable starter prompts, and zero-key quick-wins.
+- **User-mount OAuth:** Added `auth: "oauth"` support for custom remote HTTP MCP mounts across `mounts.json`, `POST /api/mounts`, `add_mount`, and the dashboard Mounts dialog.
+- **Usage Call Log, per-profile spend, and export:** Added `by_profile` spend breakdowns, filterable `GET /api/usage/events`, CSV/JSON usage export, and `UsageLedger.prune()`.
+- **Pack Skills over MCP & CLI:** Exposed active pack `SKILL.md` guides as `skill://<pack>/<name>` MCP resources (linked in `describe_tool`), built-in `get_started` / `setup_goal` MCP prompts, and offline `plughive skills [list|show|export]`.
+- **`list_providers` tool alias:** Added `list_providers` alongside `list_media_providers` and registered `browserbase_fetch` as a `web.fetch` capability provider.
+- **Desktop boot & attention UX:** Added visible bundled status/attention windows during startup and recovery, unified default desktop daemon home to `~/.plughive`, and switched port selection to prefer `7777` → `17777..17877` → `:0` (committing only after `/health` succeeds).
+
+### Changed
+
+- **Progressive-disclosure dashboard IA:** Consolidated navigation into 6 primary sections (Home, Integrations, Playground, Library, Activity, Approvals) plus collapsible Advanced settings and Core vs. Labs pack grouping; split English and Spanish translations into lazy-loaded chunks.
+- **Performance & packaging:** Enabled SQLite WAL mode on `jobs.db`, added secret index/stat caching, parallelized startup pack preparation and capability probes, upgraded `search_tools` scoring with provider indexing and synonyms, removed runtime `sharp` in favor of Chromium CDP WebP screenshots, moved `playwright` to `optionalDependencies`, disabled emitted `.js.map` files, and included `plugin/` in the published npm tarball.
+- **Spend accounting & anti-double-billing:** Emitted `cost_usd` across all paid capability packs and DataForSEO tools, and stopped auto-retrying metered POST 5xx errors that may already have charged.
+
+### Fixed
+
+- **Graceful shutdown & drain:** Stopped HTTP/MCP/Telegram ingress before draining/aborting active jobs and awaiting in-flight triggers; fixed Windows desktop launcher to call `running.shutdown()` directly instead of `SIGTERM`.
+- **OS login services & `_npx` safety:** Fixed Windows Scheduled Task flag forwarding (`--home`, `--port`, `--secrets`), ensured `startInstalledService()` reloads updated definitions, guarded against installing auto-start services from transient `_npx` caches, and prevented `plughive dashboard` from opening dead URLs.
+- **Dashboard & API fixes:** Fixed `GET /api/jobs?status=active` and `status=failed` (including `expired`) pagination and live SSE counters, added `GET /api/artifacts/:id` for deep links, fixed `SmartMounts`, `Software` uninstall confirmation, `Triggers` edit dialog, `Usage` stale provider filters, `Packs` Spanish copy, `Mounts` popup-blocker fallback, and roving keyboard navigation in `Playground` and `LanguagePicker`.
+- **Pack & protocol fixes:** Fixed `firecrawl_scrape` fields/screenshots and URL credential redaction, `seo_backlinks` field mapping, `jina` response size cap, `vapi_create_call` `lockSender` checks, Docker sandbox container cleanup and non-root fallback, `WorkflowRunner` fail-fast cancellation, `mounts.ts` `nextCursor` pagination, and `awaiting_approval` → `input_required` MCP task state mapping.
+- **Desktop fixes:** Cached system locale and `preferences.json` lookups, cleared stale approval counts when stopped, relabeled macOS app menu on locale switch, expanded macOS daemon `PATH` discovery, and preserved the active dashboard route across daemon restarts.
+
 ## 0.1.6
 
 ### Added

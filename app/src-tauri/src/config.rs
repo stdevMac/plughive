@@ -1,18 +1,21 @@
 //! Where the app keeps its files, and the small app-config.json.
 //!
-//! Normal run (data and logs come from Tauri's per-OS app folders):
+//! Normal run (app config and logs come from Tauri's per-OS app folders;
+//! daemon state lives in ~/.plughive so the Desktop App and CLI share one home):
 //!   data     macOS   ~/Library/Application Support/<bundle id>/
 //!            Windows %APPDATA%\<bundle id>\
 //!            Linux   $XDG_DATA_HOME/<bundle id>/ (~/.local/share/...)
 //!            app-config.json   port, first-run flag, window geometry
-//!            daemon/           PLUGHIVE_ROOT (admin-token, db, artifacts, ...)
+//!   daemon   ~/.plughive       PLUGHIVE_ROOT (admin-token, db, artifacts, ...)
 //!   logs     macOS ~/Library/Logs/<bundle id>/; Windows and Linux a logs
 //!            folder under the local app data folder (app.log, daemon.log, rotated)
-//!   clients  the user's home (Claude, Cursor, Codex, Hermes configs)
+//!   clients  the user's home (Claude, Cursor, VS Code, Windsurf, Codex, Zed,
+//!            OpenCode, Gemini CLI, Antigravity, Hermes configs)
 //!
 //! Test run (`PLUGHIVE_APP_HOME=<dir>` in the app's environment): data goes to
-//! <dir>/data, logs to <dir>/logs and client configs are written under
-//! <dir>/home, so a test never touches the real home or the real app data.
+//! <dir>/data (and daemon root to <dir>/data/daemon), logs to <dir>/logs and
+//! client configs are written under <dir>/home, so a test never touches the
+//! real home, ~/.plughive, or the real app data.
 
 use std::fs;
 use std::io::Write;
@@ -32,8 +35,14 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve(default_data: PathBuf, default_logs: PathBuf) -> Self {
-        match std::env::var("PLUGHIVE_APP_HOME") {
-            Ok(v) if !v.trim().is_empty() && Path::new(&v).is_absolute() => {
+        let app_home = std::env::var("PLUGHIVE_APP_HOME").ok();
+        let user_home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        Self::resolve_with(default_data, default_logs, app_home.as_deref(), user_home)
+    }
+
+    pub fn resolve_with(default_data: PathBuf, default_logs: PathBuf, app_home: Option<&str>, user_home: PathBuf) -> Self {
+        match app_home {
+            Some(v) if !v.trim().is_empty() && Path::new(v).is_absolute() => {
                 let base = PathBuf::from(v);
                 Self {
                     data_dir: base.join("data"),
@@ -45,14 +54,18 @@ impl AppPaths {
             _ => Self {
                 data_dir: default_data,
                 log_dir: default_logs,
-                clients_home: dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")),
+                clients_home: user_home,
                 test_home: None,
             },
         }
     }
 
     pub fn daemon_root(&self) -> PathBuf {
-        self.data_dir.join("daemon")
+        if self.test_home.is_some() {
+            self.data_dir.join("daemon")
+        } else {
+            self.clients_home.join(".plughive")
+        }
     }
 
     pub fn config_file(&self) -> PathBuf {
@@ -133,7 +146,46 @@ fn create_temp(dir: &Path) -> std::io::Result<(PathBuf, fs::File)> {
 
 #[cfg(test)]
 mod tests {
-    use super::AppConfig;
+    use super::{AppConfig, AppPaths};
+    use std::path::PathBuf;
+
+    #[test]
+    fn default_daemon_root_uses_user_plughive_home() {
+        let data = PathBuf::from("/app/data");
+        let logs = PathBuf::from("/app/logs");
+        let home = PathBuf::from("/Users/alice");
+        let paths = AppPaths::resolve_with(data.clone(), logs.clone(), None, home.clone());
+        assert_eq!(paths.data_dir, data);
+        assert_eq!(paths.log_dir, logs);
+        assert_eq!(paths.clients_home, home);
+        assert_eq!(paths.test_home, None);
+        assert_eq!(paths.daemon_root(), PathBuf::from("/Users/alice/.plughive"));
+        assert_eq!(paths.config_file(), PathBuf::from("/app/data/app-config.json"));
+    }
+
+    #[test]
+    fn app_home_override_isolates_daemon_root_and_clients_home() {
+        let data = PathBuf::from("/app/data");
+        let logs = PathBuf::from("/app/logs");
+        let home = PathBuf::from("/Users/alice");
+        let sandbox = std::env::temp_dir().join("plughive-test-sandbox");
+        let sandbox_str = sandbox.to_string_lossy().into_owned();
+        let paths = AppPaths::resolve_with(data.clone(), logs.clone(), Some(&sandbox_str), home.clone());
+        assert_eq!(paths.data_dir, sandbox.join("data"));
+        assert_eq!(paths.log_dir, sandbox.join("logs"));
+        assert_eq!(paths.clients_home, sandbox.join("home"));
+        assert_eq!(paths.test_home, Some(sandbox.clone()));
+        assert_eq!(paths.daemon_root(), sandbox.join("data").join("daemon"));
+        assert_ne!(paths.daemon_root(), home.join(".plughive"));
+
+        // Relative or empty PLUGHIVE_APP_HOME is ignored and falls back to normal paths.
+        let rel = AppPaths::resolve_with(data.clone(), logs.clone(), Some("relative/dir"), home.clone());
+        assert_eq!(rel.test_home, None);
+        assert_eq!(rel.daemon_root(), home.join(".plughive"));
+        let blank = AppPaths::resolve_with(data, logs, Some("   "), home.clone());
+        assert_eq!(blank.test_home, None);
+        assert_eq!(blank.daemon_root(), home.join(".plughive"));
+    }
 
     #[cfg(unix)]
     #[test]

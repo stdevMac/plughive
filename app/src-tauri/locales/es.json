@@ -6,6 +6,12 @@
     "stopped": "Detenido",
     "tooltip": "PlugHive: {status}"
   },
+  "attention": {
+    "spawnFailed": "no se pudo iniciar el servicio ({error})",
+    "exited": "el servicio se detuvo ({status}), reiniciando en {wait} s",
+    "healthTimeout": "sin respuesta en /health tras {seconds} s, reiniciando en {wait} s",
+    "healthFailed": "3 comprobaciones de estado fallidas, reiniciando en {wait} s"
+  },
   "menu": {
     "open": "Abrir el panel",
     "copy": "Copiar el endpoint",

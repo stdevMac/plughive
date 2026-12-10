@@ -6,6 +6,12 @@
     "stopped": "Stopped",
     "tooltip": "PlugHive: {status}"
   },
+  "attention": {
+    "spawnFailed": "could not start the daemon ({error})",
+    "exited": "daemon exited ({status}), restarting in {wait} s",
+    "healthTimeout": "no answer on /health within {seconds} s, restarting in {wait} s",
+    "healthFailed": "3 failed health checks, restarting in {wait} s"
+  },
   "menu": {
     "open": "Open Dashboard",
     "copy": "Copy Endpoint",

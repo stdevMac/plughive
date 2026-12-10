@@ -10,11 +10,55 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 #[cfg(windows)]
-const CLIENT_ENV: &[&str] = &["SystemRoot", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+const CLIENT_ENV: &[&str] = &[
+    "SystemRoot",
+    "WINDIR",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "HERMES_HOME",
+];
 #[cfg(not(windows))]
-const CLIENT_ENV: &[&str] = &["TMPDIR", "LANG", "XDG_CONFIG_HOME"];
+const CLIENT_ENV: &[&str] = &[
+    "TMPDIR",
+    "LANG",
+    "XDG_CONFIG_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "HERMES_HOME",
+];
 
-pub const CLIENT_IDS: [&str; 5] = ["claude-desktop", "claude-code", "cursor", "codex", "hermes"];
+pub const CLIENTS: [(&str, &str); 11] = [
+    ("claude-desktop", "Claude Desktop"),
+    ("claude-code", "Claude Code"),
+    ("cursor", "Cursor"),
+    ("vscode", "VS Code"),
+    ("windsurf", "Windsurf"),
+    ("codex", "Codex"),
+    ("zed", "Zed"),
+    ("opencode", "OpenCode"),
+    ("gemini-cli", "Gemini CLI"),
+    ("antigravity", "Antigravity"),
+    ("hermes", "Hermes"),
+];
+
+pub const CLIENT_IDS: [&str; 11] = [
+    "claude-desktop",
+    "claude-code",
+    "cursor",
+    "vscode",
+    "windsurf",
+    "codex",
+    "zed",
+    "opencode",
+    "gemini-cli",
+    "antigravity",
+    "hermes",
+];
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -111,5 +155,35 @@ impl Bridge {
     pub fn retarget(&self, from: &str, url: &str) -> Result<Vec<RetargetResult>, String> {
         serde_json::from_value(self.call(json!({"op": "retarget", "from": from, "url": url}))?)
             .map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expanded_eleven_client_set_is_in_sync() {
+        assert_eq!(CLIENT_IDS.len(), 11);
+        assert_eq!(CLIENTS.len(), CLIENT_IDS.len());
+        for ((id, name), expected_id) in CLIENTS.iter().zip(CLIENT_IDS.iter()) {
+            assert_eq!(id, expected_id);
+            assert!(!name.is_empty());
+        }
+        for required in [
+            "claude-desktop",
+            "claude-code",
+            "cursor",
+            "vscode",
+            "windsurf",
+            "codex",
+            "zed",
+            "opencode",
+            "gemini-cli",
+            "antigravity",
+            "hermes",
+        ] {
+            assert!(CLIENT_IDS.contains(&required), "missing client {required}");
+        }
     }
 }

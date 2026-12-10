@@ -28,12 +28,24 @@ use std::time::{Duration, Instant};
 use crate::logs::RotatingLog;
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum AttentionReason {
+    SpawnFailed(String),
+    Exited { status: String, wait_secs: u64 },
+    HealthTimeout { timeout_secs: u64, wait_secs: u64 },
+    HealthFailed { wait_secs: u64 },
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Status {
     Starting,
     Running,
-    Attention(String),
+    Attention(AttentionReason),
     Stopped,
 }
+
+pub const PREFERRED_PORT: u16 = 7777;
+pub const FALLBACK_PORT_START: u16 = 17777;
+pub const FALLBACK_PORT_END: u16 = 17877;
 
 #[derive(Clone, Debug)]
 pub struct Snapshot {
@@ -72,6 +84,9 @@ impl Daemon {
 struct Inner {
     child: Option<Daemon>,
     _stdin: Option<ChildStdin>, // held, never written: closing it tells the daemon to exit
+    /// Last port persisted and verified healthy (0 until the first healthy start).
+    committed_port: u16,
+    /// Port of the currently spawned or running daemon.
     port: u16,
     status: Status,
     restarts: u32,
@@ -111,6 +126,7 @@ impl Supervisor {
             inner: Mutex::new(Inner {
                 child: None,
                 _stdin: None,
+                committed_port: port,
                 port,
                 status: Status::Starting,
                 restarts: 0,
@@ -201,7 +217,7 @@ impl Supervisor {
     }
 
     fn choose_port(&self) -> std::io::Result<u16> {
-        let saved = self.inner.lock().unwrap().port;
+        let saved = self.inner.lock().unwrap().committed_port;
         if saved != 0 {
             // Our own previous daemon may still be letting go of it.
             for _ in 0..12 {
@@ -211,14 +227,37 @@ impl Supervisor {
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
-        let fresh = free_port()?;
+        // Prefer 7777, then the dedicated non-ephemeral range 17777..=17877,
+        // before falling back to an OS-assigned ephemeral port. Do NOT persist
+        // or notify on_port until spawn and /health succeed.
+        let fresh = pick_port(saved, |p| p != saved && port_free(p), free_port)?;
         if saved == 0 {
-            self.log(&format!("picked free port {fresh}"));
+            self.log(&format!("picked candidate port {fresh}"));
         } else {
-            self.log(&format!("port {saved} unavailable, using {fresh}"));
+            self.log(&format!("port {saved} unavailable, trying {fresh}"));
         }
-        (self.on_port)(saved, fresh);
         Ok(fresh)
+    }
+
+    fn commit_port_if_changed(&self, port: u16) {
+        let port_change = {
+            let mut g = self.inner.lock().unwrap();
+            let old = g.committed_port;
+            if old != port {
+                g.committed_port = port;
+                Some((old, port))
+            } else {
+                None
+            }
+        };
+        if let Some((old, new)) = port_change {
+            if old == 0 {
+                self.log(&format!("committed initial port {new}"));
+            } else {
+                self.log(&format!("port {old} unavailable, committed {new}"));
+            }
+            (self.on_port)(old, new);
+        }
     }
 
     fn spawn_daemon(&self) -> std::io::Result<u32> {
@@ -317,6 +356,13 @@ impl Supervisor {
     }
 
     fn run(self: Arc<Self>) {
+        enum StopReason {
+            RestartRequested,
+            Exited(String),
+            HealthTimeout,
+            HealthFailed,
+        }
+
         let mut backoff: u64 = 1;
         loop {
             if self.inner.lock().unwrap().stopping {
@@ -330,7 +376,7 @@ impl Supervisor {
                         return;
                     }
                     self.log(&format!("spawn failed: {e}"));
-                    self.set_status(Status::Attention(format!("could not start the daemon ({e})")));
+                    self.set_status(Status::Attention(AttentionReason::SpawnFailed(e.to_string())));
                     self.nap(Duration::from_secs(backoff));
                     self.inner.lock().unwrap().restart_requested = false;
                     backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -341,7 +387,7 @@ impl Supervisor {
             let mut healthy_since: Option<Instant> = None;
             let mut last_check = Instant::now();
             let mut fails = 0u32;
-            let reason: String;
+            let reason: StopReason;
             loop {
                 let woke = self.nap(Duration::from_millis(250));
                 let port;
@@ -361,7 +407,7 @@ impl Supervisor {
                         if let Some(c) = child {
                             terminate(c);
                         }
-                        reason = "restart requested".into();
+                        reason = StopReason::RestartRequested;
                         backoff = 1;
                         break;
                     }
@@ -369,7 +415,7 @@ impl Supervisor {
                         if let Ok(Some(st)) = c.child.try_wait() {
                             g.child = None;
                             g._stdin = None;
-                            reason = format!("daemon exited ({st})");
+                            reason = StopReason::Exited(st.to_string());
                             break;
                         }
                     }
@@ -379,10 +425,11 @@ impl Supervisor {
                         healthy_since = Some(Instant::now());
                         last_check = Instant::now();
                         self.load_token();
+                        self.commit_port_if_changed(port);
                         self.log(&format!("pid {pid} healthy after {} ms", started.elapsed().as_millis()));
                         self.set_status(Status::Running);
                     } else if started.elapsed() > HEALTH_TIMEOUT {
-                        reason = format!("no answer on /health within {} s", HEALTH_TIMEOUT.as_secs());
+                        reason = StopReason::HealthTimeout;
                         self.kill_current();
                         break;
                     }
@@ -394,7 +441,7 @@ impl Supervisor {
                         fails += 1;
                         self.log(&format!("health check failed ({fails}/3)"));
                         if fails >= 3 {
-                            reason = "3 failed health checks".into();
+                            reason = StopReason::HealthFailed;
                             self.kill_current();
                             break;
                         }
@@ -404,11 +451,31 @@ impl Supervisor {
             if healthy_since.map(|t| t.elapsed() >= STABLE_AFTER).unwrap_or(false) {
                 backoff = 1;
             }
-            let wait = if reason == "restart requested" { 0 } else { backoff };
+            let wait = if matches!(reason, StopReason::RestartRequested) { 0 } else { backoff };
             self.inner.lock().unwrap().restarts += 1;
-            self.log(&format!("pid {pid}: {reason}; restarting in {wait} s"));
+            let (log_reason, attention) = match reason {
+                StopReason::RestartRequested => ("restart requested".to_string(), None),
+                StopReason::Exited(st) => (
+                    format!("daemon exited ({st})"),
+                    Some(AttentionReason::Exited { status: st, wait_secs: wait }),
+                ),
+                StopReason::HealthTimeout => {
+                    let secs = HEALTH_TIMEOUT.as_secs();
+                    (
+                        format!("no answer on /health within {secs} s"),
+                        Some(AttentionReason::HealthTimeout { timeout_secs: secs, wait_secs: wait }),
+                    )
+                }
+                StopReason::HealthFailed => (
+                    "3 failed health checks".to_string(),
+                    Some(AttentionReason::HealthFailed { wait_secs: wait }),
+                ),
+            };
+            self.log(&format!("pid {pid}: {log_reason}; restarting in {wait} s"));
             if wait > 0 {
-                self.set_status(Status::Attention(format!("{reason}, restarting in {wait} s")));
+                if let Some(why) = attention {
+                    self.set_status(Status::Attention(why));
+                }
                 self.nap(Duration::from_secs(wait));
                 self.inner.lock().unwrap().restart_requested = false;
                 backoff = (backoff * 2).min(MAX_BACKOFF);
@@ -509,28 +576,107 @@ const PASS_ENV: &[&str] = &[
     "PLAYWRIGHT_BROWSERS_PATH",
 ];
 
+#[cfg(unix)]
+fn push_unique(dirs: &mut Vec<String>, dir: impl Into<String>) {
+    let dir = dir.into();
+    if !dir.is_empty() && dir.starts_with('/') && !dirs.iter().any(|x| x == &dir) {
+        dirs.push(dir);
+    }
+}
+
+#[cfg(unix)]
+fn latest_nvm_bin(home: &std::path::Path) -> Option<PathBuf> {
+    let versions_dir = home.join(".nvm/versions/node");
+    let entries = std::fs::read_dir(&versions_dir).ok()?;
+    let mut versions: Vec<(Vec<u64>, PathBuf)> = entries
+        .filter_map(|e| e.ok())
+        .filter_map(|e| {
+            let bin = e.path().join("bin");
+            if !bin.is_dir() {
+                return None;
+            }
+            let name = e.file_name().to_string_lossy().into_owned();
+            let parsed: Vec<u64> = name
+                .trim_start_matches('v')
+                .split('.')
+                .map(|part| part.parse::<u64>().unwrap_or(0))
+                .collect();
+            Some((parsed, bin))
+        })
+        .collect();
+    versions.sort_by(|a, b| a.0.cmp(&b.0));
+    versions.pop().map(|(_, bin)| bin)
+}
+
+#[cfg(target_os = "macos")]
+fn build_macos_path(home: Option<&std::path::Path>, inherited: Option<&str>) -> String {
+    let mut dirs: Vec<String> = Vec::new();
+    if let Some(home) = home {
+        for rel in [
+            ".local/bin",
+            ".cargo/bin",
+            "go/bin",
+            ".volta/bin",
+            ".bun/bin",
+            ".local/share/mise/shims",
+            ".mise/shims",
+            ".asdf/shims",
+            ".fnm/current/bin",
+            ".fnm/aliases/default/bin",
+            ".local/share/fnm/aliases/default/bin",
+        ] {
+            push_unique(&mut dirs, home.join(rel).to_string_lossy().into_owned());
+        }
+        if let Some(nvm_bin) = latest_nvm_bin(home) {
+            push_unique(&mut dirs, nvm_bin.to_string_lossy().into_owned());
+        }
+    }
+    for d in [
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+        "/usr/local/sbin",
+        "/Library/TeX/texbin",
+        "/usr/bin",
+        "/bin",
+        "/usr/sbin",
+        "/sbin",
+    ] {
+        push_unique(&mut dirs, d);
+    }
+    if let Some(p) = inherited {
+        for d in p.split(':') {
+            push_unique(&mut dirs, d);
+        }
+    }
+    dirs.join(":")
+}
+
 /// PATH for the daemon. GUI apps on macOS and some Linux desktops start with
-/// a bare PATH, so the usual package-manager folders are added; Windows apps
-/// get the user's full PATH from Explorer, which is kept.
+/// a bare PATH, so the usual package-manager, user-local, version-manager,
+/// and TeX folders are merged with any inherited PATH; Windows apps get the
+/// user's full PATH from Explorer, which is kept.
 fn daemon_path() -> String {
     #[cfg(target_os = "macos")]
     {
-        "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin".to_string()
+        let home = dirs::home_dir();
+        let inherited = std::env::var("PATH").ok();
+        build_macos_path(home.as_deref(), inherited.as_deref())
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
         let mut dirs: Vec<String> = Vec::new();
         if let Some(home) = dirs::home_dir() {
-            dirs.push(home.join(".local/bin").to_string_lossy().into_owned());
+            for rel in [".local/bin", ".cargo/bin", "go/bin"] {
+                push_unique(&mut dirs, home.join(rel).to_string_lossy().into_owned());
+            }
         }
         for d in ["/usr/local/bin", "/usr/bin", "/bin", "/usr/local/sbin", "/usr/sbin", "/sbin", "/snap/bin"] {
-            dirs.push(d.to_string());
+            push_unique(&mut dirs, d);
         }
         if let Ok(p) = std::env::var("PATH") {
             for d in p.split(':') {
-                if !d.is_empty() && d.starts_with('/') && !dirs.iter().any(|x| x == d) {
-                    dirs.push(d.to_string());
-                }
+                push_unique(&mut dirs, d);
             }
         }
         dirs.join(":")
@@ -624,6 +770,28 @@ mod win {
     }
 }
 
+/// Pick a loopback port: reuse `saved` when set and free, else prefer `7777`,
+/// then probe the dedicated non-ephemeral range `17777..=17877`, before
+/// falling back to an OS-assigned ephemeral port (`:0`).
+fn pick_port(
+    saved: u16,
+    is_free: impl Fn(u16) -> bool,
+    ephemeral: impl FnOnce() -> std::io::Result<u16>,
+) -> std::io::Result<u16> {
+    if saved != 0 && is_free(saved) {
+        return Ok(saved);
+    }
+    if saved != PREFERRED_PORT && is_free(PREFERRED_PORT) {
+        return Ok(PREFERRED_PORT);
+    }
+    for p in FALLBACK_PORT_START..=FALLBACK_PORT_END {
+        if p != saved && is_free(p) {
+            return Ok(p);
+        }
+    }
+    ephemeral()
+}
+
 fn free_port() -> std::io::Result<u16> {
     Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
 }
@@ -711,7 +879,105 @@ mod tests {
         let path = daemon_path();
         #[cfg(unix)]
         assert!(path.split(':').any(|d| d == "/usr/bin"), "{path}");
+        #[cfg(target_os = "macos")]
+        {
+            let parts: Vec<&str> = path.split(':').collect();
+            assert!(parts.contains(&"/Library/TeX/texbin"), "{path}");
+            assert!(parts.contains(&"/opt/homebrew/bin"), "{path}");
+            assert!(parts.iter().any(|d| d.ends_with("/.local/bin")), "{path}");
+            assert!(parts.iter().any(|d| d.ends_with("/.cargo/bin")), "{path}");
+        }
         #[cfg(windows)]
         assert!(path.to_ascii_lowercase().contains("system32"), "{path}");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_path_merges_user_tools_version_managers_and_inherited_path() {
+        let home = std::env::temp_dir().join(format!("plughive-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&home);
+        std::fs::create_dir_all(home.join(".nvm/versions/node/v20.11.0/bin")).unwrap();
+        std::fs::create_dir_all(home.join(".nvm/versions/node/v22.9.0/bin")).unwrap();
+
+        let path = build_macos_path(Some(&home), Some("/custom/tools/bin:/usr/bin:relative/skip"));
+        let parts: Vec<&str> = path.split(':').collect();
+        assert!(parts.contains(&home.join(".local/bin").to_str().unwrap()), "{path}");
+        assert!(parts.contains(&home.join(".cargo/bin").to_str().unwrap()), "{path}");
+        assert!(parts.contains(&home.join(".volta/bin").to_str().unwrap()), "{path}");
+        assert!(parts.contains(&home.join(".fnm/aliases/default/bin").to_str().unwrap()), "{path}");
+        assert!(parts.contains(&home.join(".nvm/versions/node/v22.9.0/bin").to_str().unwrap()), "{path}");
+        assert!(parts.contains(&"/Library/TeX/texbin"), "{path}");
+        assert!(parts.contains(&"/custom/tools/bin"), "{path}");
+        assert!(!parts.contains(&"relative/skip"), "{path}");
+        assert_eq!(parts.iter().filter(|&&d| d == "/usr/bin").count(), 1, "deduplicated: {path}");
+
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn pick_port_prefers_7777_then_fallback_range_then_ephemeral() {
+        // First run (saved == 0): picks 7777 when free.
+        let p = pick_port(0, |port| port == PREFERRED_PORT, || Ok(55555)).unwrap();
+        assert_eq!(p, PREFERRED_PORT);
+
+        // First run with 7777 busy: picks first free port in 17777..=17877.
+        let p = pick_port(0, |port| port >= FALLBACK_PORT_START + 2, || Ok(55555)).unwrap();
+        assert_eq!(p, FALLBACK_PORT_START + 2);
+
+        // Saved non-zero port is reused when free.
+        let p = pick_port(17780, |port| port == 17780 || port == PREFERRED_PORT, || Ok(55555)).unwrap();
+        assert_eq!(p, 17780);
+
+        // Saved port busy -> falls back to 7777 if free, else 17777..=17877.
+        let p = pick_port(17780, |port| port == PREFERRED_PORT, || Ok(55555)).unwrap();
+        assert_eq!(p, PREFERRED_PORT);
+        let p = pick_port(7777, |port| port == FALLBACK_PORT_START, || Ok(55555)).unwrap();
+        assert_eq!(p, FALLBACK_PORT_START);
+
+        // All preferred + fallback ports busy -> falls back to ephemeral (:0).
+        let p = pick_port(0, |_| false, || Ok(55555)).unwrap();
+        assert_eq!(p, 55555);
+    }
+
+    #[test]
+    fn choose_port_does_not_commit_or_notify_before_health() {
+        let dir = std::env::temp_dir().join(format!("plughive-sup-port-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let secrets = Arc::new(Mutex::new(Vec::new()));
+        let events: Arc<Mutex<Vec<(u16, u16)>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_cb = Arc::clone(&events);
+        let sup = Supervisor::new(
+            Config {
+                node: PathBuf::from("/nonexistent/node"),
+                daemon_dir: dir.clone(),
+                daemon_root: dir.clone(),
+                port: 0,
+                extra_env: Vec::new(),
+                daemon_log: RotatingLog::new(dir.join("daemon.log"), Arc::clone(&secrets)),
+                app_log: RotatingLog::new(dir.join("app.log"), secrets),
+                secrets: Arc::new(Mutex::new(Vec::new())),
+            },
+            |_| {},
+            move |old, new| events_cb.lock().unwrap().push((old, new)),
+        );
+
+        // Choosing a port (and even failing spawn) must NOT fire on_port or mutate committed_port.
+        let candidate = sup.choose_port().unwrap();
+        assert!(candidate == PREFERRED_PORT || (FALLBACK_PORT_START..=FALLBACK_PORT_END).contains(&candidate) || candidate > 0);
+        assert!(sup.spawn_daemon().is_err());
+        assert!(events.lock().unwrap().is_empty(), "on_port must not fire before /health");
+        assert_eq!(sup.inner.lock().unwrap().committed_port, 0);
+
+        // Only after /health succeeds (commit_port_if_changed) does on_port fire once.
+        sup.commit_port_if_changed(candidate);
+        assert_eq!(*events.lock().unwrap(), vec![(0, candidate)]);
+        assert_eq!(sup.inner.lock().unwrap().committed_port, candidate);
+
+        // Re-committing the same port does not fire on_port again.
+        sup.commit_port_if_changed(candidate);
+        assert_eq!(*events.lock().unwrap(), vec![(0, candidate)]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

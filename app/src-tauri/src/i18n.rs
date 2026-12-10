@@ -10,8 +10,9 @@
 // is used when there is a translation for it, else English.
 
 use std::collections::HashMap;
-use std::path::Path;
-use std::sync::{OnceLock, RwLock};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, RwLock};
+use std::time::SystemTime;
 
 include!(concat!(env!("OUT_DIR"), "/locales.rs"));
 
@@ -70,14 +71,82 @@ pub fn match_locale(tag: &str) -> Option<&'static str> {
     codes.into_iter().find(|c| c.eq_ignore_ascii_case(&tag) || c.split('-').next().unwrap_or("").eq_ignore_ascii_case(&base)).copied()
 }
 
-/// The locale saved in preferences.json, if any and if there is a translation for it.
-pub fn saved_locale(daemon_home: &Path) -> Option<&'static str> {
-    let text = std::fs::read_to_string(daemon_home.join("preferences.json")).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    match_locale(v.get("locale")?.as_str()?)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PrefStamp {
+    modified: Option<SystemTime>,
+    len: u64,
+    ino: u64,
 }
 
-fn system_locale() -> Option<&'static str> {
+fn pref_stamp(meta: &std::fs::Metadata) -> PrefStamp {
+    #[cfg(unix)]
+    let ino = {
+        use std::os::unix::fs::MetadataExt;
+        meta.ino()
+    };
+    #[cfg(not(unix))]
+    let ino = 0;
+    PrefStamp { modified: meta.modified().ok(), len: meta.len(), ino }
+}
+
+struct PreferencesCache {
+    entries: Mutex<HashMap<PathBuf, (PrefStamp, Option<&'static str>)>>,
+}
+
+impl PreferencesCache {
+    fn new() -> Self {
+        Self { entries: Mutex::new(HashMap::new()) }
+    }
+
+    fn read_cached(&self, path: &Path, read_file: impl FnOnce(&Path) -> Option<String>) -> Option<&'static str> {
+        let Ok(meta) = std::fs::metadata(path) else {
+            let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            g.remove(path);
+            return None;
+        };
+        let stamp = pref_stamp(&meta);
+        {
+            let g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_stamp, cached_locale)) = g.get(path) {
+                if *cached_stamp == stamp {
+                    return *cached_locale;
+                }
+            }
+        }
+        let parsed = read_file(path)
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|v| v.get("locale")?.as_str().and_then(match_locale));
+        let mut g = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+        g.insert(path.to_path_buf(), (stamp, parsed));
+        parsed
+    }
+}
+
+fn pref_cache() -> &'static PreferencesCache {
+    static PREF_CACHE: OnceLock<PreferencesCache> = OnceLock::new();
+    PREF_CACHE.get_or_init(PreferencesCache::new)
+}
+
+/// The locale saved in preferences.json, if any and if there is a translation for it.
+/// Avoids re-reading preferences.json when its mtime/length/inode have not changed.
+pub fn saved_locale(daemon_home: &Path) -> Option<&'static str> {
+    let path = daemon_home.join("preferences.json");
+    pref_cache().read_cached(&path, |p| std::fs::read_to_string(p).ok())
+}
+
+struct SystemLocaleCache(OnceLock<Option<&'static str>>);
+
+impl SystemLocaleCache {
+    const fn new() -> Self {
+        Self(OnceLock::new())
+    }
+
+    fn get_or_init(&self, probe: impl FnOnce() -> Option<&'static str>) -> Option<&'static str> {
+        *self.0.get_or_init(probe)
+    }
+}
+
+fn detect_system_locale() -> Option<&'static str> {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(v) = std::env::var(var) {
             if let Some(code) = match_locale(&v) {
@@ -87,7 +156,7 @@ fn system_locale() -> Option<&'static str> {
     }
     #[cfg(target_os = "macos")]
     {
-        // Apps opened from Finder get no LANG; ask the system.
+        // Apps opened from Finder get no LANG; ask the system once and cache it.
         let out = std::process::Command::new("defaults").args(["read", "-g", "AppleLanguages"]).output().ok()?;
         let text = String::from_utf8_lossy(&out.stdout);
         for tag in text.split(|c: char| !(c.is_alphanumeric() || c == '-' || c == '_')).filter(|s| !s.is_empty()) {
@@ -97,6 +166,11 @@ fn system_locale() -> Option<&'static str> {
         }
     }
     None
+}
+
+fn system_locale() -> Option<&'static str> {
+    static SYSTEM_LOCALE: SystemLocaleCache = SystemLocaleCache::new();
+    SYSTEM_LOCALE.get_or_init(detect_system_locale)
 }
 
 /// The language to use: the saved choice, else the system's, else English.
@@ -187,5 +261,71 @@ mod tests {
     fn fills_placeholders_and_falls_back() {
         assert_eq!(trf("status.attention", &[("why", "x")]), "Needs attention: x");
         assert_eq!(tr("no.such.key"), "no.such.key");
+    }
+
+    #[test]
+    fn system_locale_cache_probes_only_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cache = SystemLocaleCache::new();
+        let calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            let got = cache.get_or_init(|| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                Some("es")
+            });
+            assert_eq!(got, Some("es"));
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Caching None also avoids repeated subprocess spawns when no locale matches.
+        let none_cache = SystemLocaleCache::new();
+        let none_calls = AtomicUsize::new(0);
+        for _ in 0..5 {
+            let got = none_cache.get_or_init(|| {
+                none_calls.fetch_add(1, Ordering::SeqCst);
+                None
+            });
+            assert_eq!(got, None);
+        }
+        assert_eq!(none_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn preferences_cache_skips_reread_until_file_changes() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("plughive-i18n-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let cache = PreferencesCache::new();
+        let reads = AtomicUsize::new(0);
+        let reader = |p: &Path| {
+            reads.fetch_add(1, Ordering::SeqCst);
+            std::fs::read_to_string(p).ok()
+        };
+
+        // Missing file never invokes the file reader.
+        assert_eq!(cache.read_cached(&path, reader), None);
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+
+        // First read parses and caches; repeated reads with unchanged metadata hit the cache.
+        std::fs::write(&path, r#"{"locale":"es"}"#).unwrap();
+        assert_eq!(cache.read_cached(&path, reader), Some("es"));
+        assert_eq!(cache.read_cached(&path, reader), Some("es"));
+        assert_eq!(cache.read_cached(&path, reader), Some("es"));
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+
+        // Updating the file invalidates the cache and re-reads once.
+        std::fs::write(&path, r#"{"locale": "en"}"#).unwrap();
+        assert_eq!(cache.read_cached(&path, reader), Some("en"));
+        assert_eq!(cache.read_cached(&path, reader), Some("en"));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+        // Removing the file clears the cached entry without attempting a read.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(cache.read_cached(&path, reader), None);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

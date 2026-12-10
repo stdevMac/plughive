@@ -18,7 +18,7 @@
     "active": true,
     "targets": "all",
     "category": "DeveloperTool",
-    "shortDescription": "Local MCP server for media tools",
+    "shortDescription": "Local MCP gateway for your AI agents",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

@@ -23,10 +23,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use clients::{Bridge, CLIENT_IDS};
+use clients::{Bridge, CLIENTS, CLIENT_IDS};
 use config::{AppConfig, AppPaths, Geometry};
 use logs::RotatingLog;
-use supervisor::{Snapshot, Status, Supervisor};
+use supervisor::{AttentionReason, Snapshot, Status, Supervisor};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
@@ -79,8 +79,9 @@ struct Items {
 }
 
 impl Items {
-    /// Put every fixed label in the current language (after a language change).
-    fn relabel(&self) {
+    /// Put every fixed label in the current language (after a language change),
+    /// including the macOS top menu bar.
+    fn relabel(&self, app: &AppHandle) {
         let _ = self.open.set_text(tr("menu.open"));
         let _ = self.copy.set_text(tr("menu.copy"));
         let _ = self.connect.set_text(tr("menu.connect"));
@@ -89,6 +90,17 @@ impl Items {
         let _ = self.restart.set_text(tr("menu.restart"));
         let _ = self.logs.set_text(tr("menu.logs"));
         let _ = self.quit.set_text(tr("menu.quit"));
+        #[cfg(target_os = "macos")]
+        {
+            let h = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Ok(menu) = build_app_menu(&h) {
+                    let _ = h.set_menu(menu);
+                }
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = app;
     }
 }
 
@@ -126,11 +138,24 @@ fn shared(app: &AppHandle) -> tauri::State<'_, Arc<Shared>> {
     app.state::<Arc<Shared>>()
 }
 
+fn attention_reason(reason: &AttentionReason) -> String {
+    match reason {
+        AttentionReason::SpawnFailed(error) => trf("attention.spawnFailed", &[("error", error)]),
+        AttentionReason::Exited { status, wait_secs } => {
+            trf("attention.exited", &[("status", status), ("wait", &wait_secs.to_string())])
+        }
+        AttentionReason::HealthTimeout { timeout_secs, wait_secs } => {
+            trf("attention.healthTimeout", &[("seconds", &timeout_secs.to_string()), ("wait", &wait_secs.to_string())])
+        }
+        AttentionReason::HealthFailed { wait_secs } => trf("attention.healthFailed", &[("wait", &wait_secs.to_string())]),
+    }
+}
+
 fn status_line(s: &Snapshot) -> String {
     match &s.status {
         Status::Starting => tr("status.starting"),
         Status::Running => tr("status.running"),
-        Status::Attention(why) => trf("status.attention", &[("why", why)]),
+        Status::Attention(why) => trf("status.attention", &[("why", &attention_reason(why))]),
         Status::Stopped => tr("status.stopped"),
     }
 }
@@ -165,10 +190,28 @@ fn open_external(app: &AppHandle, url: &Url) {
     }
 }
 
-/// Only web and mail links leave the dashboard window; file:, javascript:,
-/// custom schemes and the like are dropped.
+/// Only web, mail, and narrowly allowlisted MCP install deeplinks leave the
+/// dashboard window; file:, javascript:, arbitrary cursor:/vscode: and other
+/// custom schemes are dropped.
 fn is_external_link(url: &Url) -> bool {
-    matches!(url.scheme(), "http" | "https" | "mailto")
+    match url.scheme() {
+        "http" | "https" | "mailto" => true,
+        "cursor" => {
+            url.host_str() == Some("anysphere.cursor-deeplink")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.path() == "/mcp/install"
+        }
+        "vscode" => {
+            url.host_str().is_none()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.port().is_none()
+                && url.path() == "mcp/install"
+        }
+        _ => false,
+    }
 }
 
 /// Show the app's Dock icon while the dashboard is open (macOS only; the
@@ -184,10 +227,6 @@ fn set_dock_visible(app: &AppHandle, visible: bool) {
 }
 
 // ---------------------------------------------------------------- dashboard
-
-fn dashboard_url(app: &AppHandle) -> Option<(Url, Url)> {
-    dashboard_url_at(app, "/")
-}
 
 /// The dashboard origin and the signed-in link to `path` (a dashboard route).
 fn dashboard_url_at(app: &AppHandle, path: &str) -> Option<(Url, Url)> {
@@ -224,39 +263,52 @@ fn geometry_visible(app: &AppHandle, g: &Geometry) -> bool {
     })
 }
 
-fn open_dashboard(app: &AppHandle) {
-    open_dashboard_at(app, "/");
+/// True when `url` is one of the app's own bundled local status pages
+/// (e.g. `tauri://localhost/index.html` or `http://tauri.localhost/attention.html`).
+fn is_app_status_url(url: &Url) -> bool {
+    url.scheme() == "tauri"
+        || (matches!(url.scheme(), "http" | "https") && url.host_str() == Some("tauri.localhost"))
 }
 
-fn open_dashboard_at(app: &AppHandle, path: &str) {
-    let Some((origin, full)) = dashboard_url_at(app, path) else {
-        // Not running yet: open (at this page) as soon as the daemon is healthy.
-        *shared(app).open_when_ready.lock().unwrap() = Some(path.to_string());
-        return;
-    };
-    let st = shared(app);
-    *st.origin.lock().unwrap() = Some(origin);
-    set_dock_visible(app, true);
-    if let Some(w) = app.get_webview_window(WINDOW) {
-        if path != "/" {
-            let _ = w.navigate(full);
-        }
-        let _ = w.show();
-        let _ = w.unminimize();
-        let _ = w.set_focus();
-        return;
+fn app_status_url(page: &str) -> Option<Url> {
+    #[cfg(windows)]
+    let raw = format!("http://tauri.localhost/{page}");
+    #[cfg(not(windows))]
+    let raw = format!("tauri://localhost/{page}");
+    Url::parse(&raw).ok()
+}
+
+/// Extract the current dashboard path + query (e.g. `/packs?pack=openai`) from
+/// a loopback daemon URL so daemon restarts preserve the open page instead of
+/// forcing navigation back to `/`.
+fn current_dashboard_route(url: &Url) -> Option<String> {
+    if url.scheme() != "http" || url.host_str() != Some("127.0.0.1") {
+        return None;
     }
+    let mut route = url.path().to_string();
+    if route.is_empty() {
+        route.push('/');
+    }
+    if let Some(q) = url.query() {
+        route.push('?');
+        route.push_str(q);
+    }
+    Some(route)
+}
+
+fn build_window(app: &AppHandle, url: WebviewUrl, title: &str) {
+    let st = shared(app);
     let nav_origin = Arc::clone(&st.origin);
     let nav_app = app.clone();
     let popup_app = app.clone();
-    let mut b = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(full))
-        .title("PlugHive")
+    let mut b = WebviewWindowBuilder::new(app, WINDOW, url)
+        .title(title)
         .inner_size(DEFAULT_W, DEFAULT_H)
         .min_inner_size(MIN_W, MIN_H)
         .resizable(true)
         .on_navigation(move |u| {
             let allowed = nav_origin.lock().unwrap().as_ref().map(|o| o.origin() == u.origin()).unwrap_or(false);
-            if allowed || u.as_str() == "about:blank" {
+            if allowed || is_app_status_url(u) || u.as_str() == "about:blank" {
                 return true;
             }
             open_external(&nav_app, u);
@@ -280,13 +332,75 @@ fn open_dashboard_at(app: &AppHandle, path: &str) {
             let h = app.clone();
             w.on_window_event(move |e| match e {
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) => remember_geometry(&h, false),
-                WindowEvent::CloseRequested { .. } => remember_geometry(&h, true),
+                WindowEvent::CloseRequested { .. } => {
+                    remember_geometry(&h, true);
+                    *shared(&h).open_when_ready.lock().unwrap() = None;
+                }
                 WindowEvent::Destroyed => set_dock_visible(&h, false),
                 _ => {}
             });
         }
         Err(e) => st.log(&format!("could not open the dashboard window: {e}")),
     }
+}
+
+/// Show a bundled local status page (`index.html` while starting,
+/// `attention.html` on daemon startup/health failures).
+fn open_status_window(app: &AppHandle, page: &str, title: Option<&str>) {
+    let title = title.unwrap_or("PlugHive");
+    set_dock_visible(app, true);
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.set_title(title);
+        let target = w
+            .url()
+            .ok()
+            .filter(is_app_status_url)
+            .and_then(|u| u.join(page).ok())
+            .or_else(|| app_status_url(page));
+        if let Some(u) = target {
+            let _ = w.navigate(u);
+        }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    build_window(app, WebviewUrl::App(page.into()), title);
+}
+
+fn open_dashboard(app: &AppHandle) {
+    open_dashboard_at(app, "/");
+}
+
+fn open_dashboard_at(app: &AppHandle, path: &str) {
+    let Some((origin, full)) = dashboard_url_at(app, path) else {
+        // Not running yet: open (at this page) as soon as the daemon is healthy,
+        // and show the local status window immediately so the user gets feedback.
+        let st = shared(app);
+        *st.open_when_ready.lock().unwrap() = Some(path.to_string());
+        let snap = st.sup.snapshot();
+        if matches!(snap.status, Status::Attention(_)) {
+            open_status_window(app, "attention.html", Some(&format!("PlugHive — {}", status_line(&snap))));
+        } else {
+            open_status_window(app, "index.html", None);
+        }
+        return;
+    };
+    let st = shared(app);
+    *st.origin.lock().unwrap() = Some(origin);
+    set_dock_visible(app, true);
+    if let Some(w) = app.get_webview_window(WINDOW) {
+        let _ = w.set_title("PlugHive");
+        let on_status_page = w.url().map(|u| is_app_status_url(&u)).unwrap_or(true);
+        if path != "/" || on_status_page {
+            let _ = w.navigate(full);
+        }
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+        return;
+    }
+    build_window(app, WebviewUrl::External(full), "PlugHive");
 }
 
 fn remember_geometry(app: &AppHandle, persist: bool) {
@@ -306,6 +420,19 @@ fn remember_geometry(app: &AppHandle, persist: bool) {
 }
 
 // ---------------------------------------------------------------- status
+
+fn clear_pending_approvals(app: &AppHandle, snap: &Snapshot) {
+    let st = shared(app);
+    let had_pending = {
+        let mut prev = st.pending.lock().unwrap();
+        std::mem::replace(&mut *prev, 0) != 0
+    };
+    if had_pending {
+        let _ = st.items.approvals.set_text(approvals::menu_label(0));
+        let _ = st.items.approvals.set_enabled(false);
+        set_tooltip(app, snap);
+    }
+}
 
 fn on_status(app: &AppHandle, snap: Snapshot) {
     let st = shared(app);
@@ -334,25 +461,40 @@ fn on_status(app: &AppHandle, snap: Snapshot) {
         set_tooltip(app, &snap);
     }
     if !running {
+        clear_pending_approvals(app, &snap);
+        if matches!(snap.status, Status::Attention(_)) && changed_kind {
+            let h = app.clone();
+            let title = format!("PlugHive — {}", status_line(&snap));
+            let _ = app.run_on_main_thread(move || {
+                open_status_window(&h, "attention.html", Some(&title));
+            });
+        }
         return;
     }
     // Healthy (again): re-point an open dashboard (new port, or a restarted
-    // daemon that no longer knows the browser session), honour pending opens.
+    // daemon that no longer knows the browser session) while preserving its
+    // current route, and honour any pending opens.
     let h = app.clone();
     let _ = app.run_on_main_thread(move || {
         let st = shared(&h);
-        if let (Some(w), Some((origin, full))) = (h.get_webview_window(WINDOW), dashboard_url(&h)) {
-            *st.origin.lock().unwrap() = Some(origin);
-            let _ = w.navigate(full);
-        }
         let first_run = !st.config.lock().unwrap().first_run_done;
         let pending = std::mem::take(&mut *st.open_when_ready.lock().unwrap());
-        if first_run || pending.is_some() {
-            open_dashboard_at(&h, pending.as_deref().unwrap_or("/"));
-            if first_run {
-                st.config.lock().unwrap().first_run_done = true;
-                st.save_config();
+        if let Some(w) = h.get_webview_window(WINDOW) {
+            let route = pending
+                .clone()
+                .or_else(|| w.url().ok().and_then(|u| current_dashboard_route(&u)))
+                .unwrap_or_else(|| "/".to_string());
+            if let Some((origin, full)) = dashboard_url_at(&h, &route) {
+                *st.origin.lock().unwrap() = Some(origin);
+                let _ = w.set_title("PlugHive");
+                let _ = w.navigate(full);
             }
+        } else if first_run || pending.is_some() {
+            open_dashboard_at(&h, pending.as_deref().unwrap_or("/"));
+        }
+        if first_run {
+            st.config.lock().unwrap().first_run_done = true;
+            st.save_config();
         }
     });
     refresh_clients(app, true);
@@ -382,16 +524,17 @@ fn watch_approvals(app: &AppHandle) {
             // The dashboard saves the language in preferences.json; follow it.
             if i18n::set_locale(i18n::resolve(&st.paths.daemon_root())) {
                 st.log(&format!("language: {}", i18n::locale()));
-                st.items.relabel();
+                st.items.relabel(&h);
                 let _ = st.items.status.set_text(status_line(&snap));
                 let _ = st.items.approvals.set_text(approvals::menu_label(*st.pending.lock().unwrap()));
                 set_tooltip(&h, &snap);
                 refresh_clients(&h, true);
             }
-            let polled = match (snap.status == Status::Running, st.sup.token()) {
-                (true, Some(token)) => approvals::fetch(snap.port, &token),
-                _ => None,
-            };
+            if snap.status != Status::Running {
+                clear_pending_approvals(&h, &snap);
+                continue;
+            }
+            let polled = st.sup.token().and_then(|token| approvals::fetch(snap.port, &token));
             let Some((count, list)) = polled else { continue };
             for (title, body) in approvals::notifications(&tracker.new_ones(&list, count)) {
                 if let Err(e) = h.notification().builder().title(title).body(body).show() {
@@ -617,9 +760,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
 /// The macOS menu bar while the dashboard is focused (Edit gives the web view
 /// copy/paste shortcuts). Windows and Linux windows get no menu bar.
 #[cfg(target_os = "macos")]
-fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
-    // Built before setup(), so this is where the language is first picked.
-    pick_locale(app);
+fn build_app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let quit = MenuItem::with_id(app, "quit", tr("menu.quit"), true, Some("CmdOrCtrl+Q"))?;
     let app_sub = Submenu::with_items(
         app,
@@ -653,6 +794,13 @@ fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::close_window(app, Some(&tr("menu.closeWindow")))?],
     )?;
     Menu::with_items(app, &[&app_sub, &edit, &window])
+}
+
+#[cfg(target_os = "macos")]
+fn app_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    // Built before setup(), so this is where the language is first picked.
+    pick_locale(app);
+    build_app_menu(app)
 }
 
 /// Use the language saved from the dashboard, else the system's.
@@ -799,6 +947,7 @@ fn main() {
             let paths = AppPaths::resolve(app.path().app_data_dir()?, app.path().app_log_dir()?);
             private_dir(&paths.data_dir)?;
             private_dir(&paths.log_dir)?;
+            private_dir(&paths.daemon_root())?;
             let secrets = Arc::new(Mutex::new(Vec::new()));
             let app_log = RotatingLog::new(paths.log_dir.join("app.log"), Arc::clone(&secrets));
             let daemon_log = RotatingLog::new(paths.log_dir.join("daemon.log"), Arc::clone(&secrets));
@@ -847,10 +996,9 @@ fn main() {
             let open = MenuItem::with_id(app, "open", tr("menu.open"), false, None::<&str>)?;
             let copy = MenuItem::with_id(app, "copy", tr("menu.copy"), false, None::<&str>)?;
             let approvals_item = MenuItem::with_id(app, "approvals", approvals::menu_label(0), false, None::<&str>)?;
-            let names = ["Claude Desktop", "Claude Code", "Cursor", "Codex", "Hermes"];
             let mut client_items = Vec::new();
-            for (id, name) in CLIENT_IDS.iter().zip(names) {
-                client_items.push((*id, CheckMenuItem::with_id(app, format!("client:{id}"), name, true, false, None::<&str>)?));
+            for (id, name) in CLIENTS {
+                client_items.push((id, CheckMenuItem::with_id(app, format!("client:{id}"), name, true, false, None::<&str>)?));
             }
             let client_refs: Vec<&dyn tauri::menu::IsMenuItem<Wry>> =
                 client_items.iter().map(|(_, i)| i as &dyn tauri::menu::IsMenuItem<Wry>).collect();
@@ -935,6 +1083,10 @@ fn main() {
                 })
                 .build(app)?;
 
+            // Show the status window immediately on launch so users see feedback
+            // while the daemon boots (it transitions smoothly to the dashboard
+            // once /health passes).
+            open_status_window(&handle, "index.html", None);
             refresh_clients(&handle, true);
             sup.start();
             watch_approvals(&handle);
@@ -963,13 +1115,79 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_web_and_mail_links_leave_the_app() {
-        for ok in ["https://example.com/x", "http://example.com", "mailto:a@example.com"] {
-            assert!(is_external_link(&Url::parse(ok).unwrap()), "{ok}");
+    fn only_web_mail_and_allowlisted_mcp_links_leave_the_app() {
+        for ok in [
+            "https://example.com/x",
+            "http://example.com",
+            "mailto:a@example.com",
+            "cursor://anysphere.cursor-deeplink/mcp/install?name=plughive&config=e30%3D",
+            "cursor://anysphere.cursor-deeplink/mcp/install",
+            "vscode:mcp/install?%7B%22name%22%3A%22plughive%22%7D",
+            "vscode:mcp/install",
+        ] {
+            assert!(is_external_link(&Url::parse(ok).unwrap()), "expected allow: {ok}");
         }
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "smb://host/share", "ms-settings:privacy"] {
-            assert!(!is_external_link(&Url::parse(bad).unwrap()), "{bad}");
+        for bad in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "smb://host/share",
+            "ms-settings:privacy",
+            "cursor://file/etc/passwd",
+            "cursor://anysphere.cursor-deeplink/other",
+            "cursor://anysphere.cursor-deeplink/mcp/install-evil",
+            "cursor://anysphere.cursor-deeplink/mcp/install/extra",
+            "cursor://anysphere.cursor-deeplink/mcp/install/../../etc/passwd",
+            "cursor://user@anysphere.cursor-deeplink/mcp/install",
+            "cursor://anysphere.cursor-deeplink:8080/mcp/install",
+            "cursor://evil.example/mcp/install",
+            "vscode://file/etc/passwd",
+            "vscode://mcp/install?x=1",
+            "vscode://vscode.git/clone?url=https://evil.example/repo.git",
+            "vscode:settings",
+            "vscode:mcp/install-evil",
+            "vscode:mcp/install/extra",
+        ] {
+            assert!(!is_external_link(&Url::parse(bad).unwrap()), "expected reject: {bad}");
         }
+    }
+
+    #[test]
+    fn preserves_dashboard_route_and_identifies_status_pages() {
+        assert_eq!(
+            current_dashboard_route(&Url::parse("http://127.0.0.1:7777/packs?pack=openai#token=abc").unwrap()),
+            Some("/packs?pack=openai".to_string())
+        );
+        assert_eq!(
+            current_dashboard_route(&Url::parse("http://127.0.0.1:17777/approvals").unwrap()),
+            Some("/approvals".to_string())
+        );
+        assert_eq!(current_dashboard_route(&Url::parse("tauri://localhost/index.html").unwrap()), None);
+        assert_eq!(current_dashboard_route(&Url::parse("http://tauri.localhost/attention.html").unwrap()), None);
+        assert_eq!(current_dashboard_route(&Url::parse("https://example.com/packs").unwrap()), None);
+
+        assert!(is_app_status_url(&Url::parse("tauri://localhost/index.html").unwrap()));
+        assert!(is_app_status_url(&Url::parse("http://tauri.localhost/attention.html").unwrap()));
+        assert!(!is_app_status_url(&Url::parse("http://127.0.0.1:7777/").unwrap()));
+    }
+
+    #[test]
+    fn attention_reasons_format_via_i18n_keys() {
+        assert_eq!(
+            attention_reason(&AttentionReason::SpawnFailed("ENOENT".into())),
+            "could not start the daemon (ENOENT)"
+        );
+        assert_eq!(
+            attention_reason(&AttentionReason::Exited { status: "exit status: 1".into(), wait_secs: 4 }),
+            "daemon exited (exit status: 1), restarting in 4 s"
+        );
+        assert_eq!(
+            attention_reason(&AttentionReason::HealthTimeout { timeout_secs: 45, wait_secs: 2 }),
+            "no answer on /health within 45 s, restarting in 2 s"
+        );
+        assert_eq!(
+            attention_reason(&AttentionReason::HealthFailed { wait_secs: 8 }),
+            "3 failed health checks, restarting in 8 s"
+        );
     }
 
     #[test]

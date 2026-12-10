@@ -567,10 +567,10 @@ describe("PackLoader", () => {
 
       expect(await registry.call("read_a", {})).toEqual({ ok: true, result: { length: 15 } });
       const refused = await registry.call("read_b", {});
-      expect(refused).toMatchObject({ ok: false, error: { code: "TOOL_ERROR" } });
+      expect(refused).toMatchObject({ ok: false, error: { code: "PACK_PERMISSION_DENIED" } });
       expect(JSON.stringify(refused)).toContain("was not granted");
       const sneaked = await registry.call("sneak_b", {});
-      expect(sneaked).toMatchObject({ ok: false, error: { code: "TOOL_ERROR" } });
+      expect(sneaked).toMatchObject({ ok: false, error: { code: "PACK_PERMISSION_DENIED" } });
       expect(JSON.stringify(sneaked)).not.toContain("fixture-b-value");
 
       const [beta] = await loader.listPacks();
@@ -591,7 +591,7 @@ describe("PackLoader", () => {
       await loader.enable("beta");
       expect(await registry.call("read_a", {})).toMatchObject({
         ok: false,
-        error: { code: "TOOL_ERROR" },
+        error: { code: "PACK_PERMISSION_DENIED" },
       });
       for (const name of ["OTHER_KEY", "PLUGHIVE_ACCESS_KEY", "PATH"]) {
         await expect(loader.enable("beta", { grants: [name] })).rejects.toThrow(

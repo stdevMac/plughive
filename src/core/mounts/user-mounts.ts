@@ -88,6 +88,13 @@ const mountUrl = z
     }
   }, "mount url must be an http(s) URL without credentials in it");
 
+export const UserMountOAuthSchema = z
+  .object({
+    scope: text(512).min(1).optional(),
+    clientId: text(256).min(1).optional(),
+  })
+  .strict();
+
 export const UserMountSchema = z
   .object({
     id: z.string().regex(PACK_ID_PATTERN, "mount id must match ^[a-z][a-z0-9-]{1,31}$"),
@@ -96,6 +103,8 @@ export const UserMountSchema = z
     enabled: z.boolean().default(true),
     transport: z.enum(["http", "stdio"], { error: 'mount transport must be "http" or "stdio"' }),
     prefix: z.string().regex(PREFIX_PATTERN, "mount prefix must match ^[a-z][a-z0-9_-]{0,31}$"),
+    auth: z.enum(["none", "header", "oauth"]).optional(),
+    oauth: UserMountOAuthSchema.optional(),
     url: mountUrl.optional(),
     headers: z
       .record(
@@ -121,10 +130,17 @@ export const UserMountSchema = z
       if (m.command !== undefined) issue("command", "an http mount has no command");
       if (m.args !== undefined) issue("args", "an http mount has no args");
       if (m.env !== undefined) issue("env", "an http mount has no env");
+      if (m.oauth !== undefined && m.auth !== "oauth") {
+        issue("oauth", 'oauth metadata is only allowed when auth is "oauth"');
+      }
     } else {
       if (!m.command) issue("command", "a stdio mount needs a command");
       if (m.url !== undefined) issue("url", "a stdio mount has no url");
       if (m.headers !== undefined) issue("headers", "a stdio mount has no headers");
+      if (m.auth !== undefined && m.auth !== "none") {
+        issue("auth", 'a stdio mount cannot use http auth ("oauth" or "header")');
+      }
+      if (m.oauth !== undefined) issue("oauth", "a stdio mount cannot use oauth");
     }
     for (const name of userMountSecretRefs(m)) {
       if (!SECRET_NAME_PATTERN.test(name) || isDeniedSecretName(name)) {
@@ -193,7 +209,7 @@ export const CREDENTIAL_HEADER =
  * such as Authorization) and not in the url. Anyone on the path would read it.
  */
 export function plainHttpSecretProblem(
-  m: Pick<UserMount, "transport" | "url" | "headers">,
+  m: Pick<UserMount, "transport" | "url" | "headers" | "auth">,
 ): { path: string; message: string } | null {
   if (m.transport !== "http" || !m.url) return null;
   let u: URL;
@@ -218,6 +234,12 @@ export function plainHttpSecretProblem(
     return {
       path: "url",
       message: `the url carries a secret and would be sent over ${where}; ${fix}`,
+    };
+  }
+  if (m.auth === "oauth") {
+    return {
+      path: "url",
+      message: `an OAuth mount signs in over ${where} and its token would be sent in clear text; ${fix}`,
     };
   }
   return null;

@@ -17,7 +17,7 @@ import type {
   SpawnOptions,
   SpawnResult,
 } from "../pack-api.js";
-import { MissingSecretError, createSecretStore } from "../secrets/index.js";
+import { MemoryBackend, MissingSecretError, createSecretStore } from "../secrets/index.js";
 import type { CallContext, ToolEnvelope } from "../tools/registry.js";
 import {
   type HostArtifact,
@@ -210,11 +210,16 @@ export function createTestContext(options: CreateTestContextOptions): TestContex
 
   const tmp = mkdtempSync(join(tmpdir(), "plughive-pack-test-"));
   const dataDir = options.dataDir ?? join(tmp, "data");
+  const seededSecrets: Record<string, string> = {};
+  for (const [k, v] of Object.entries(options.secrets ?? {})) {
+    if (typeof v === "string" && v !== "") seededSecrets[k] = v;
+  }
   const store = createSecretStore({
     home: tmp,
-    env: { ...(options.secrets ?? {}) },
-    backend: "memory",
+    env: {},
+    backend: new MemoryBackend(seededSecrets),
   });
+  for (const v of Object.values(seededSecrets)) store.redactor.register(v);
   const logs: TestLogLine[] = [];
   const log =
     (level: TestLogLine["level"]) =>

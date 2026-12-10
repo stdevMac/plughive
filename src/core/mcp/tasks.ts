@@ -256,24 +256,26 @@ export function jobErrorCode(job: Job): string {
   const stored = job.checkpoint.tool_error;
   if (stored !== null && typeof stored === "object") {
     const code = (stored as { code?: unknown }).code;
-    if (typeof code === "string" && /^[A-Z_]{1,40}$/.test(code)) return code;
+    if (typeof code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(code)) return code;
   }
   return "JOB_FAILED";
 }
 
 /**
  * Task state of a job, from the job row alone. `completed` only for a tool
- * that returned a result; a tool that threw, a tool that is gone, an
- * interrupted or expired job are all `failed` with a statusMessage.
+ * that returned a result; `awaiting_approval` maps to `input_required`; a tool
+ * that threw, a tool that is gone, an interrupted or expired job are all
+ * `failed` with a statusMessage.
  */
 export function taskState(job: Job, ttlMs: number = DEFAULT_TASK_TTL_MS): TaskState {
   let status: TaskStatus = "working";
   if (job.status === "succeeded") status = "completed";
   else if (job.status === "cancelled") status = "cancelled";
+  else if (job.status === "awaiting_approval") status = "input_required";
   else if (isTerminal(job.status)) status = "failed";
   const message = job.checkpoint.progress_message;
   const statusMessage =
-    status === "working"
+    status === "working" || status === "input_required"
       ? [
           job.progress != null ? `${Math.round(job.progress * 100)}%` : null,
           typeof message === "string" ? message : null,

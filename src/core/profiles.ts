@@ -85,10 +85,23 @@ const FileSchema = z.object({ version: z.literal(1), profiles: z.array(z.unknown
  * no loaded pack provides is skipped silently.
  */
 export const DEFAULT_PINNED_TOOLS: readonly string[] = [
+  "setup_plan",
   "generate_image",
   "generate_video",
   "generate_speech",
   "generate_music",
+  "list_artifacts",
+  "get_job_status",
+];
+
+/** Everyday tools preferred when dynamically pinning configured/ready tools on the default profile. */
+const DYNAMIC_EVERYDAY_PINS: readonly string[] = [
+  "setup_plan",
+  "search_web",
+  "fetch_web",
+  "chat",
+  "remember",
+  "recall",
   "list_artifacts",
   "get_job_status",
 ];
@@ -142,6 +155,13 @@ export interface Exposure {
 export interface ExposureOptions {
   /** A job queue is available, so wait_for_job and cancel_job can be offered. */
   jobs?: boolean;
+  /**
+   * Optional readiness check for dynamic pinning on the default profile:
+   * when provided, prefers pinning ready everyday tools (setup_plan,
+   * search_web, fetch_web, chat, remember, recall, list_artifacts,
+   * get_job_status, plus ready pinned tools) over unconfigured paid tools.
+   */
+  isToolReady?: (tool: RegisteredTool) => boolean;
 }
 
 export function toDescriptor(t: RegisteredTool): ToolDescriptor {
@@ -194,6 +214,22 @@ export function profileAllows(
   return profile.include.some((s) => matches(s, t)) && !profile.exclude.some((s) => matches(s, t));
 }
 
+/**
+ * Lightweight check: whether `profile` exposes tool `name`, without computing
+ * token costs or serializing tool schemas.
+ */
+export function profileAllowsTool(
+  profile: Pick<Profile, "include" | "exclude">,
+  registry: { list(): RegisteredTool[]; get?(name: string): RegisteredTool | undefined },
+  name: string,
+): boolean {
+  const tool =
+    typeof registry.get === "function"
+      ? registry.get(name)
+      : registry.list().find((t) => t.name === name);
+  return tool !== undefined && profileAllows(profile, tool);
+}
+
 /** Whether one selector matches a tool. */
 export function selectorMatches(
   selector: string,
@@ -207,12 +243,33 @@ function costOf(tools: readonly ToolDescriptor[]): ContextCost {
   return { perTool, totalTokens: perTool.reduce((sum, t) => sum + t.tokens, 0) };
 }
 
+/**
+ * Memoization cache for `resolveExposure`, keyed weakly by `(profileRef, registryRef)`
+ * and invalidated whenever `registry.version()` changes.
+ */
+const exposureCache = new WeakMap<
+  Profile,
+  WeakMap<object, { version: string; entries: Map<boolean, Exposure> }>
+>();
+
 /** Pure: the tools/list payload and its context cost for one profile. */
 export function resolveExposure(
   profile: Profile,
-  registry: { list(): RegisteredTool[] },
+  registry: { list(): RegisteredTool[]; version?: () => string | null },
   opts: ExposureOptions = {},
 ): Exposure {
+  const jobs = Boolean(opts.jobs);
+  const canMemoize = typeof registry.version === "function" && opts.isToolReady === undefined;
+  const regVersion = canMemoize ? (registry.version?.() ?? null) : null;
+  if (canMemoize && regVersion !== null) {
+    const byReg = exposureCache.get(profile);
+    const cached = byReg?.get(registry);
+    if (cached && cached.version === regVersion) {
+      const hit = cached.entries.get(jobs);
+      if (hit) return hit;
+    }
+  }
+
   const exposed = registry
     .list()
     .filter(
@@ -234,7 +291,7 @@ export function resolveExposure(
   // excluding "tool:wait_for_job" or "tool:cancel_job" only unlists them.
   const producesJobs = exposed.some((t) => t.longRunning || t.name === "get_job_status");
   const core =
-    opts.jobs && producesJobs
+    jobs && producesJobs
       ? JOB_TOOLS.filter((t) => !profile.exclude.some((s) => s === `tool:${t.name}`))
       : [];
 
@@ -243,13 +300,47 @@ export function resolveExposure(
     tools = [...direct, ...core];
   } else {
     const byName = new Map(exposed.map((t) => [t.name, t]));
-    const pinned = [...new Set(profile.pinned)]
-      .map((name) => byName.get(name))
-      .filter((t): t is RegisteredTool => t !== undefined)
-      .map(toDescriptor);
+    let pinnedTools: RegisteredTool[];
+    if (opts.isToolReady && profile.id === DEFAULT_PROFILE_ID) {
+      const isReady = opts.isToolReady;
+      const cap = Math.max(profile.pinned.length, DYNAMIC_EVERYDAY_PINS.length);
+      const candidates = [...new Set([...DYNAMIC_EVERYDAY_PINS, ...profile.pinned])]
+        .map((name) => byName.get(name))
+        .filter((t): t is RegisteredTool => t !== undefined);
+      const ready = candidates.filter((t) => isReady(t));
+      const fallback = candidates.filter((t) => !isReady(t));
+      pinnedTools = [...ready, ...fallback].slice(0, cap);
+    } else {
+      pinnedTools = [...new Set(profile.pinned)]
+        .map((name) => byName.get(name))
+        .filter((t): t is RegisteredTool => t !== undefined);
+    }
+    const pinned = pinnedTools.map(toDescriptor);
     tools = [...META_TOOLS, ...pinned, ...core];
   }
-  return { profileId: profile.id, mode, tools, exposed, cost: costOf(tools), directTokens };
+  const result: Exposure = {
+    profileId: profile.id,
+    mode,
+    tools,
+    exposed,
+    cost: costOf(tools),
+    directTokens,
+  };
+
+  if (canMemoize && regVersion !== null) {
+    let byReg = exposureCache.get(profile);
+    if (!byReg) {
+      byReg = new WeakMap();
+      exposureCache.set(profile, byReg);
+    }
+    let slot = byReg.get(registry);
+    if (!slot || slot.version !== regVersion) {
+      slot = { version: regVersion, entries: new Map() };
+      byReg.set(registry, slot);
+    }
+    slot.entries.set(jobs, result);
+  }
+  return result;
 }
 
 /**

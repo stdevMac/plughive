@@ -50,7 +50,7 @@ export interface MountInfo extends MountStatus {
   /** Why the last connect failed, or null. Redacted. */
   error: string | null;
   /**
-   * OAuth pack mounts only (null otherwise): whether the daemon holds a
+   * OAuth mounts only (null otherwise): whether the daemon holds a
    * sign-in, and whether one started from the dashboard is still waiting for
    * the vendor's callback.
    */
@@ -106,10 +106,7 @@ export class MountManager implements MountProvider {
 
   /** MountProvider: what should be connected right now, secrets filled in. */
   async resolvedMounts(): Promise<ConnectableMount[]> {
-    const fromPacks = refuseOAuthNameClashes(
-      await this.opts.loader.resolvedMounts(),
-      this.opts.logger,
-    );
+    const fromPacks = await this.opts.loader.resolvedMounts();
     const taken = new Set(fromPacks.map((m) => m.prefix));
     const out: ConnectableMount[] = [...fromPacks];
     for (const m of this.opts.user.read().mounts) {
@@ -155,10 +152,14 @@ export class MountManager implements MountProvider {
             encodeURIComponent(values.get(name) ?? ""),
           ),
           headers: fillAll(m.headers),
+          ...(m.auth === "oauth" ? { oauth: true as const } : {}),
         });
       }
     }
-    return out;
+    return refuseOAuthNameClashes(
+      out as Array<ConnectableMount & { oauth?: true }>,
+      this.opts.logger,
+    );
   }
 
   /** The values a mount needs, or the name of the first one that is missing. */
@@ -211,6 +212,20 @@ export class MountManager implements MountProvider {
       const missing = secrets.find((s) => !s.present);
       const clash = prefixes.has(m.prefix);
       const insecure = plainHttpSecretProblem(m);
+      const auth =
+        m.transport === "http" ? (m.auth ?? (m.headers ? "header" : "none")) : ("none" as const);
+      const oauth =
+        auth === "oauth" && m.url
+          ? await this.oauthStatus({
+              id,
+              pack: USER_MOUNT_PACK,
+              prefix: m.prefix,
+              url: m.url,
+              transport: "http",
+              auth: "oauth",
+              ...(m.oauth ? { oauthConfig: m.oauth } : {}),
+            })
+          : null;
       out.push({
         id,
         pack: USER_MOUNT_PACK,
@@ -220,7 +235,7 @@ export class MountManager implements MountProvider {
         url: m.url ? safeMountUrl(m.url) : null,
         transport: m.transport,
         prefix: m.prefix,
-        auth: m.transport === "http" ? (m.headers ? "header" : "none") : "none",
+        auth,
         docsUrl: null,
         enabled: m.enabled,
         mountable: !clash && !insecure,
@@ -235,13 +250,27 @@ export class MountManager implements MountProvider {
         source: "user",
         command: m.transport === "stdio" ? (m.command ?? null) : null,
         ...conn.connection(id),
-        oauth: null,
+        oauth,
       });
     }
     return out;
   }
 
-  private async oauthStatus(m: MountStatus): Promise<MountInfo["oauth"]> {
+  /**
+   * Look up a user mount's stored configuration (used internally by
+   * enable_mount to build complete approval reasons and fingerprints).
+   */
+  userMount(id: string): UserMount | null {
+    const bare = id.startsWith(`${USER_MOUNT_PACK}/`) ? id.slice(USER_MOUNT_PACK.length + 1) : id;
+    const found = this.opts.user.read().mounts.find((m) => m.id === bare);
+    return found ? { ...found } : null;
+  }
+
+  private async oauthStatus(
+    m: Pick<MountStatus, "id" | "pack" | "prefix" | "url" | "transport" | "auth"> & {
+      oauthConfig?: UserMount["oauth"];
+    },
+  ): Promise<MountInfo["oauth"]> {
     if (m.auth !== "oauth" || m.transport !== "http" || !m.url) return null;
     const oauth = this.opts.oauth;
     if (!oauth) return { signedIn: false, pending: false };
@@ -254,16 +283,37 @@ export class MountManager implements MountProvider {
     return { signedIn, pending: oauth.pendingFor(m.id) };
   }
 
-  /** The OAuth pack mount `id`, or a MountOAuthError. */
+  /** The OAuth pack or user mount `id`, or a MountOAuthError. */
   private async oauthMount(id: string): Promise<{ oauth: MountOAuth; mount: OAuthMount }> {
     const oauth = this.opts.oauth;
     if (!oauth) throw new MountOAuthError("OAUTH_FAILED", "this daemon cannot sign in to mounts");
-    const m = (await this.opts.loader.listMounts()).find((x) => x.id === id);
-    if (!m) throw new MountOAuthError("UNKNOWN_MOUNT", `unknown mount: ${id}`);
-    if (m.auth !== "oauth" || m.transport !== "http" || !m.url) {
-      throw new MountOAuthError("NOT_OAUTH", "this mount does not use OAuth sign-in");
+    const packMount = (await this.opts.loader.listMounts()).find((x) => x.id === id);
+    if (packMount) {
+      if (packMount.auth !== "oauth" || packMount.transport !== "http" || !packMount.url) {
+        throw new MountOAuthError("NOT_OAUTH", "this mount does not use OAuth sign-in");
+      }
+      return { oauth, mount: oauthMountOf(packMount) };
     }
-    return { oauth, mount: oauthMountOf(m) };
+    if (id.startsWith(`${USER_MOUNT_PACK}/`)) {
+      const bare = id.slice(USER_MOUNT_PACK.length + 1);
+      const userMount = this.opts.user.read().mounts.find((x) => x.id === bare);
+      if (userMount) {
+        if (userMount.auth !== "oauth" || userMount.transport !== "http" || !userMount.url) {
+          throw new MountOAuthError("NOT_OAUTH", "this mount does not use OAuth sign-in");
+        }
+        return {
+          oauth,
+          mount: {
+            id,
+            pack: USER_MOUNT_PACK,
+            prefix: userMount.prefix,
+            url: userMount.url,
+            ...(userMount.oauth ? { oauthConfig: userMount.oauth } : {}),
+          },
+        };
+      }
+    }
+    throw new MountOAuthError("UNKNOWN_MOUNT", `unknown mount: ${id}`);
   }
 
   /**
@@ -297,8 +347,8 @@ export class MountManager implements MountProvider {
     if (!result.ok) return result;
     await this.opts.connections.reset(result.mountId);
     try {
-      // Persists the switch and calls back into sync().
-      await this.opts.loader.setMountEnabled(result.mountId, true);
+      // Persists the switch (pack or user mount) and calls back into sync().
+      await this.setMountEnabled(result.mountId, true);
     } catch (e) {
       this.opts.logger.warn(
         { mount: result.mountId, err: safeErr(e, this.opts.redact) },
@@ -355,8 +405,21 @@ export class MountManager implements MountProvider {
   /** Remove a mount from mounts.json (`user/<id>` or the bare id). */
   async removeUserMount(id: string): Promise<boolean> {
     const bare = id.startsWith(`${USER_MOUNT_PACK}/`) ? id.slice(USER_MOUNT_PACK.length + 1) : id;
+    const existing = this.opts.user.read().mounts.find((m) => m.id === bare);
     const removed = this.opts.user.remove(bare);
-    if (removed) await this.sync();
+    if (removed) {
+      if (existing?.auth === "oauth" && existing.url && this.opts.oauth) {
+        await this.opts.oauth
+          .signOut({
+            id: userId(bare),
+            pack: USER_MOUNT_PACK,
+            prefix: existing.prefix,
+            url: existing.url,
+          })
+          .catch(() => {});
+      }
+      await this.sync();
+    }
     return removed;
   }
 }
@@ -388,6 +451,14 @@ export function refuseOAuthNameClashes<T extends { id: string; oauth?: true }>(
   });
 }
 
-function oauthMountOf(m: MountStatus): OAuthMount {
-  return { id: m.id, pack: m.pack, prefix: m.prefix, url: m.url as string };
+function oauthMountOf(
+  m: Pick<MountStatus, "id" | "pack" | "prefix" | "url"> & { oauthConfig?: UserMount["oauth"] },
+): OAuthMount {
+  return {
+    id: m.id,
+    pack: m.pack,
+    prefix: m.prefix,
+    url: m.url as string,
+    ...(m.oauthConfig ? { oauthConfig: m.oauthConfig } : {}),
+  };
 }

@@ -132,7 +132,7 @@ describe("resources", () => {
     }
   });
 
-  it("redacts stored secret values in resources/read, like tool results", async () => {
+  it("redacts stored secret values in text resources/read without corrupting binary blobs", async () => {
     const env = setup(home);
     const SECRET = "super-secret-value-12345";
     const doc = env.library.save({
@@ -148,18 +148,18 @@ describe("resources", () => {
       tool: "t",
     });
     const b64 = Buffer.from(SECRET).toString("base64");
-    // A valid base64 replacement, so the SDK still accepts the blob field.
-    const redactedB64 = Buffer.from("REDACTED").toString("base64");
-    const redact = (s: string) => s.split(SECRET).join("[redacted]").split(b64).join(redactedB64);
+    const redact = (s: string) => s.split(SECRET).join("[redacted]").split(b64).join("[redacted]");
     const { client, close } = await connect(env, "default", { redact });
     try {
       const text = await client.readResource({ uri: `artifact://${doc.id}` });
       expect(text.contents[0]).toMatchObject({ text: "the key is [redacted]" });
       expect(JSON.stringify(text)).not.toContain(SECRET);
+      // Binary blobs must NOT have text redaction spliced into their base64 payload.
       const blob = await client.readResource({ uri: `artifact://${bin.id}` });
-      expect(JSON.stringify(blob)).not.toContain(SECRET);
-      expect(JSON.stringify(blob)).not.toContain(b64);
-      expect(blob.contents[0]).toMatchObject({ blob: redactedB64 });
+      expect(blob.contents[0]).toMatchObject({ blob: b64 });
+      expect(Buffer.from((blob.contents[0] as { blob: string }).blob, "base64").toString()).toBe(
+        SECRET,
+      );
     } finally {
       await close();
       env.library.close();
@@ -215,7 +215,7 @@ describe("resources", () => {
     }
   });
 
-  itSymlink("refuses ids that are not in the library and files outside it", () => {
+  itSymlink("refuses ids that are not in the library and files outside it", async () => {
     const env = setup(home);
     const outside = join(home, "secret.txt");
     writeFileSync(outside, "do not read");
@@ -225,19 +225,21 @@ describe("resources", () => {
         id === "doc_evil" ? { id, mime: "text/plain", path: outside, bytes: 11 } : null,
       list: () => [],
     };
-    expect(() => readResource(fake, "artifact://doc_evil")).toThrow(/not found/i);
-    expect(() => readResource(env.library, "artifact://doc_01ARZ3NDEKTSV4RRFFQ69G5FAV")).toThrow(
+    await expect(readResource(fake, "artifact://doc_evil")).rejects.toThrow(/not found/i);
+    await expect(
+      readResource(env.library, "artifact://doc_01ARZ3NDEKTSV4RRFFQ69G5FAV"),
+    ).rejects.toThrow(/not found/i);
+    await expect(readResource(env.library, "artifact://../../etc/passwd")).rejects.toThrow(
       /not found/i,
     );
-    expect(() => readResource(env.library, "artifact://../../etc/passwd")).toThrow(/not found/i);
-    expect(() => readResource(env.library, "file:///etc/passwd")).toThrow(/not found/i);
+    await expect(readResource(env.library, "file:///etc/passwd")).rejects.toThrow(/not found/i);
     expect(artifactIdOf("artifact://a/b")).toBeNull();
     env.library.close();
   });
 
   it.skipIf(!canSymlink())(
     "refuses an artifact row whose file is a symlink out of the library",
-    () => {
+    async () => {
       const env = setup(home);
       const ref = env.library.save({
         kind: "document",
@@ -249,7 +251,7 @@ describe("resources", () => {
       writeFileSync(outside, "secret");
       rmSync(ref.path);
       symlinkSync(outside, ref.path);
-      expect(() => readResource(env.library, `artifact://${ref.id}`)).toThrow(/not found/i);
+      await expect(readResource(env.library, `artifact://${ref.id}`)).rejects.toThrow(/not found/i);
       env.library.close();
     },
   );
@@ -275,7 +277,7 @@ describe("resources", () => {
     expect(() => listResources(lib, "bm9wZQ")).toThrow(/cursor/);
   });
 
-  it("refuses a file over the size limit", () => {
+  it("refuses a file over the size limit", async () => {
     const lib = {
       rootValue: home,
       get: (id: string) => ({
@@ -288,7 +290,7 @@ describe("resources", () => {
     };
     const env = setup(home);
     writeFileSync(join(home, "artifacts", "big.txt"), Buffer.alloc(MAX_RESOURCE_BYTES + 1));
-    expect(() => readResource(lib, "artifact://doc_big")).toThrow(/limit/);
+    await expect(readResource(lib, "artifact://doc_big")).rejects.toThrow(/limit/);
     env.library.close();
   });
 });

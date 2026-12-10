@@ -46,12 +46,19 @@ import { loadMcpClient } from "../../lib/lazy-mcp-client.js";
 import { isPrivateAddress, parseIPv4, parseIPv6 } from "../net/ip.js";
 import type { LayeredSecretStore } from "../secrets/index.js";
 
+/** Optional static OAuth client metadata for servers that need a preset scope or client id. */
+export interface OAuthMountConfig {
+  scope?: string;
+  clientId?: string;
+}
+
 /** The parts of a mount the OAuth flow needs. */
 export interface OAuthMount {
   id: string;
   pack: string;
   prefix: string;
   url: string;
+  oauthConfig?: OAuthMountConfig;
 }
 
 export type OAuthStore = Pick<LayeredSecretStore, "getStored" | "set" | "delete" | "redactor"> &
@@ -235,6 +242,7 @@ export class MountOAuthProvider implements OAuthClientProvider {
       grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
       token_endpoint_auth_method: "none",
+      ...(this.opts.mount.oauthConfig?.scope ? { scope: this.opts.mount.oauthConfig.scope } : {}),
     };
   }
 
@@ -245,12 +253,18 @@ export class MountOAuthProvider implements OAuthClientProvider {
 
   async clientInformation(): Promise<StoredOAuthClientInformation | undefined> {
     const rec = await this.records.read<ClientRecord>("client");
-    if (!rec?.info?.client_id) return undefined;
-    // A sign-in needs a client registered for the redirect it will use (the
-    // daemon's port may have changed): otherwise register a new one.
-    if (this.opts.interactive && rec.redirectUrl !== this.opts.redirectUrl) return undefined;
-    registerSecrets(this.opts.store, rec.info as unknown as Record<string, unknown>);
-    return rec.info;
+    if (rec?.info?.client_id) {
+      // A sign-in needs a client registered for the redirect it will use (the
+      // daemon's port may have changed): otherwise register a new one.
+      if (!this.opts.interactive || rec.redirectUrl === this.opts.redirectUrl) {
+        registerSecrets(this.opts.store, rec.info as unknown as Record<string, unknown>);
+        return rec.info;
+      }
+    }
+    if (this.opts.mount.oauthConfig?.clientId) {
+      return { client_id: this.opts.mount.oauthConfig.clientId };
+    }
+    return undefined;
   }
 
   async saveClientInformation(info: StoredOAuthClientInformation): Promise<void> {

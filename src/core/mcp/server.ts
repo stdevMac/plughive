@@ -18,7 +18,13 @@ import {
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { packageVersion } from "../../lib/version.js";
-import { type Exposure, LIST_ALL_PROFILE, type Profile, resolveExposure } from "../profiles.js";
+import {
+  type Exposure,
+  LIST_ALL_PROFILE,
+  type Profile,
+  profileExposesPack,
+  resolveExposure,
+} from "../profiles.js";
 import {
   NOT_SERIALISABLE_MESSAGE,
   type RegisteredTool,
@@ -37,12 +43,17 @@ import {
 } from "./meta.js";
 import {
   type ResourceLibrary,
+  SKILL_URI_PREFIX,
+  type SkillResource,
   getPrompt,
   listPrompts,
   listResources,
+  listSkillResources,
   readResource,
+  readSkillResource,
   resourceTemplates,
   resourcesVisible,
+  skillUriOf,
 } from "./resources.js";
 import { DEFAULT_PROFILE_ID, type RequestScope, canSeeJob, requestScope } from "./scope.js";
 import { type SetupTokens, safeHelpUrl, safeLabel } from "./setup-token.js";
@@ -142,8 +153,14 @@ export interface McpServerDeps {
    * results and errors.
    */
   redact?: (text: string) => string;
-  /** The library, served as `artifact://` resources. Absent: no resources capability. */
+  /** The library, served as `artifact://` resources. Absent: no artifact resources. */
   library?: ResourceLibrary;
+  /** Active pack SKILL.md guides, served as `skill://<pack>/<name>` resources and linked in describe_tool. */
+  skills?: () => readonly SkillResource[];
+  /** Active capability provider names by capability, indexed by search_tools. */
+  capabilityProviders?: () => ReadonlyMap<string, readonly string[]>;
+  /** Optional readiness probe for dynamic default tool pinning in search mode. */
+  isToolReady?: (tool: RegisteredTool) => boolean;
   /**
    * Approvals answered by the client's own form (the policy's approve_in_chat
    * rule). Absent: approvals are only decided on the dashboard, Telegram or the tray.
@@ -245,10 +262,16 @@ function presentable(error: ToolCallError): ToolCallError {
 export function missingSecretHelp(rawError: ToolCallError, baseUrl?: string): string {
   const error = presentable(rawError);
   const what = error.label ? `${error.secret} (${error.label})` : `${error.secret}`;
+  const packUrl =
+    baseUrl && error.pack
+      ? `${baseUrl}/packs?pack=${encodeURIComponent(error.pack)}&key=1`
+      : baseUrl
+        ? `${baseUrl}/`
+        : null;
   const lines = [
     `The tool needs a key that is not set: ${what}, used by the pack "${error.pack}".`,
-    baseUrl
-      ? `Set it in the plughive dashboard at ${baseUrl}/ under the pack "${error.pack}", or set the environment variable ${error.secret} and restart plughive.`
+    packUrl
+      ? `Set it in the plughive dashboard at ${packUrl} under the pack "${error.pack}", or set the environment variable ${error.secret} and restart plughive.`
       : `Set the environment variable ${error.secret} and restart plughive, or set it in the plughive dashboard.`,
   ];
   // Only an https link is ever printed.
@@ -346,7 +369,7 @@ export function buildMcpServer(
     capabilities: {
       tools: {},
       prompts: {},
-      ...(deps.library ? { resources: {} } : {}),
+      ...(deps.library || deps.skills ? { resources: {} } : {}),
       // Only modern requests can carry the per-request extension declaration.
       ...(modern && tasks ? { extensions: { [TASKS_EXTENSION]: {} } } : {}),
     },
@@ -360,7 +383,10 @@ export function buildMcpServer(
     return profile;
   };
   const exposure = (): Exposure =>
-    resolveExposure(currentProfile(), registry, { jobs: tasks !== undefined });
+    resolveExposure(currentProfile(), registry, {
+      jobs: tasks !== undefined,
+      ...(deps.isToolReady ? { isToolReady: deps.isToolReady } : {}),
+    });
 
   const progressSink = (ctx: HandlerCtx) => {
     const token = ctx.mcpReq._meta?.progressToken;
@@ -738,7 +764,13 @@ export function buildMcpServer(
           ? deps.dormant.list(currentProfile()).filter((t) => !visible.has(t.name))
           : [];
         const parked = new Map(dormant.map((t) => [t.name, t]));
-        const { hits, total } = searchTools([...exposed, ...dormant], input.query, input.limit);
+        const capabilityProviders = deps.capabilityProviders?.();
+        const { hits, total } = searchTools(
+          [...exposed, ...dormant],
+          input.query,
+          input.limit,
+          capabilityProviders ? { capabilityProviders } : undefined,
+        );
         const anyParked = hits.some((h) => parked.has(h.name));
         return okResult({
           tools: hits.map(({ name: n, description, pack }) => ({
@@ -777,15 +809,22 @@ export function buildMcpServer(
           });
         }
         const found = names.map(find).filter((t): t is RegisteredTool => t !== undefined);
+        const activeSkills = deps.skills?.() ?? [];
         return okResult({
-          tools: found.map((t) => ({
-            name: t.name,
-            description: t.description,
-            inputSchema: t.inputSchema,
-            ...(t.annotations ? { annotations: t.annotations } : {}),
-            pack: t.packId,
-            long_running: t.longRunning,
-          })),
+          tools: found.map((t) => {
+            const matchingSkills = activeSkills
+              .filter((s) => s.pack === t.packId)
+              .map((s) => ({ name: s.name, uri: skillUriOf(s.pack, s.name) }));
+            return {
+              name: t.name,
+              description: t.description,
+              inputSchema: t.inputSchema,
+              ...(t.annotations ? { annotations: t.annotations } : {}),
+              pack: t.packId,
+              long_running: t.longRunning,
+              ...(matchingSkills.length ? { skills: matchingSkills } : {}),
+            };
+          }),
           not_found: names.filter((n) => !find(n)),
           ...(notices.length ? { notices } : {}),
         });
@@ -809,16 +848,29 @@ export function buildMcpServer(
     // biome-ignore lint/suspicious/noExplicitAny: see above
   }) as any);
 
-  registerResourcesAndPrompts(server, exposure, deps.library, deps.redact);
+  const visibleSkills = (): SkillResource[] => {
+    if (!deps.skills) return [];
+    const profile = currentProfile();
+    return deps.skills().filter((s) => profileExposesPack(profile, registry, s.pack));
+  };
+
+  registerResourcesAndPrompts(
+    server,
+    exposure,
+    deps.library,
+    deps.skills ? visibleSkills : undefined,
+    deps.redact,
+  );
   if (modern && tasks) registerTaskMethods(server, tasks, visibleJob, deps.decorateResult);
   return server;
 }
 
-/** resources/* (library artifacts) and prompts/* (workflows), scoped like tools/list. */
+/** resources/* (library artifacts & pack skills) and prompts/* (onboarding & workflows), scoped like tools/list. */
 function registerResourcesAndPrompts(
   server: Server,
   exposure: () => Exposure,
   library: ResourceLibrary | undefined,
+  visibleSkills: (() => SkillResource[]) | undefined,
   redact?: (text: string) => string,
 ): void {
   // biome-ignore lint/suspicious/noExplicitAny: request params are validated by the SDK schemas
@@ -827,27 +879,46 @@ function registerResourcesAndPrompts(
   handle("prompts/get", async (req: { params: { name: string; arguments?: unknown } }) =>
     getPrompt(exposure(), req.params.name, req.params.arguments),
   );
-  if (!library) return;
-  handle("resources/list", async (req: { params?: { cursor?: unknown } }) =>
-    resourcesVisible(exposure())
-      ? listResources(library, req.params?.cursor, redact)
-      : { resources: [] },
-  );
-  handle("resources/templates/list", async () =>
-    resourcesVisible(exposure()) ? resourceTemplates() : { resourceTemplates: [] },
-  );
+  if (!library && !visibleSkills) return;
+  handle("resources/list", async (req: { params?: { cursor?: unknown } }) => {
+    const exp = exposure();
+    const cursor = req.params?.cursor;
+    const hasCursor = cursor !== undefined && cursor !== null && cursor !== "";
+    const artifactPage =
+      library && resourcesVisible(exp) ? listResources(library, cursor, redact) : { resources: [] };
+    const skillItems = !hasCursor && visibleSkills ? listSkillResources(visibleSkills()) : [];
+    return {
+      resources: [...artifactPage.resources, ...skillItems],
+      ...(artifactPage.nextCursor ? { nextCursor: artifactPage.nextCursor } : {}),
+    };
+  });
+  handle("resources/templates/list", async () => {
+    const exp = exposure();
+    return resourceTemplates({
+      artifacts: Boolean(library && resourcesVisible(exp)),
+      skills: Boolean(visibleSkills),
+    });
+  });
   handle("resources/read", async (req: { params: { uri: string } }) => {
+    const uri = req.params.uri;
+    if (visibleSkills && typeof uri === "string" && uri.startsWith(SKILL_URI_PREFIX)) {
+      const out = await readSkillResource(visibleSkills(), uri);
+      if (!redact) return out;
+      return {
+        contents: out.contents.map((c) => ({ ...c, text: redact(c.text) })),
+      };
+    }
     // A profile without the library answers as if the artifact did not exist.
-    const out = resourcesVisible(exposure())
-      ? readResource(library, req.params.uri)
-      : readResource({ get: () => null, list: () => [] }, req.params.uri);
-    // Tool results are redacted before they leave (registry.call); resource
-    // contents get the same treatment.
+    const out =
+      library && resourcesVisible(exposure())
+        ? await readResource(library, uri)
+        : await readResource({ get: () => null, list: () => [] }, uri);
+    // Tool results are redacted before they leave (registry.call); text
+    // resource contents get the same treatment. Binary blobs are NEVER passed
+    // through text redaction (splicing "[redacted]" corrupts base64 payloads).
     if (!redact) return out;
     return {
-      contents: out.contents.map((c) =>
-        "text" in c ? { ...c, text: redact(c.text) } : { ...c, blob: redact(c.blob) },
-      ),
+      contents: out.contents.map((c) => ("text" in c ? { ...c, text: redact(c.text) } : c)),
     };
   });
 }

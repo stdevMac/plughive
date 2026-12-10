@@ -48,7 +48,11 @@ import {
   createSafeFetch,
   isPrivateAddress,
 } from "../net/safe-fetch.js";
-import type { MountedToolHints, MountedToolSource } from "../tools/registry.js";
+import {
+  type MountedToolHints,
+  type MountedToolSource,
+  sanitizeMountedSchema,
+} from "../tools/registry.js";
 import { PACK_MARKER_HEADER, isLinkLocalOrMetadataHost } from "./context.js";
 import type { ResolvedMount } from "./loader.js";
 
@@ -440,6 +444,8 @@ export function sanitizeUpstreamTools(
     // Control and bidirectional-override characters can hide or reorder text
     // a person reads in a client; they never belong in a description.
     const raw = typeof t.description === "string" ? t.description.replace(HIDDEN_CHARS, "") : "";
+    const sanitizedSchema =
+      t.inputSchema !== undefined ? sanitizeMountedSchema(t.inputSchema) : null;
     out.push({
       qualifiedName: `${mount.prefix}__${name}`,
       mountId: mount.id,
@@ -447,7 +453,7 @@ export function sanitizeUpstreamTools(
       upstreamName: name,
       description:
         raw.length > MOUNT_MAX_DESCRIPTION ? `${raw.slice(0, MOUNT_MAX_DESCRIPTION)}...` : raw,
-      ...(t.inputSchema !== undefined ? { inputSchema: t.inputSchema } : {}),
+      ...(sanitizedSchema !== null ? { inputSchema: sanitizedSchema } : {}),
       hints: upstreamHints(t.annotations),
     });
   }
@@ -476,6 +482,11 @@ export class PackMounts implements MountedToolSource {
   private lastProvider: MountProvider | null = null;
   /** Mounts whose connection dropped and is being re-established. */
   private retries = new Map<string, { attempt: number; timer: NodeJS.Timeout | null }>();
+  private _version = 0;
+
+  version(): number {
+    return this._version;
+  }
 
   constructor(private readonly opts: PackMountsOptions) {
     this.redact = opts.redact ?? ((s) => s);
@@ -519,6 +530,7 @@ export class PackMounts implements MountedToolSource {
       const next = wanted.get(id);
       if (next && JSON.stringify(next) === s.signature) continue;
       this.sessions.delete(id);
+      this._version++;
       closing.push(closeSession(s));
     }
     await Promise.all(closing);
@@ -537,6 +549,7 @@ export class PackMounts implements MountedToolSource {
       const all = [...this.sessions.values()];
       this.sessions.clear();
       this.errors.clear();
+      if (all.length > 0) this._version++;
       await Promise.all(all.map(closeSession));
     });
     this.queue = run.catch(() => {});
@@ -553,7 +566,10 @@ export class PackMounts implements MountedToolSource {
       const s = this.sessions.get(mountId);
       this.sessions.delete(mountId);
       this.errors.delete(mountId);
-      if (s) await closeSession(s);
+      if (s) {
+        this._version++;
+        await closeSession(s);
+      }
     });
     this.queue = run.catch(() => {});
     return run;
@@ -581,6 +597,7 @@ export class PackMounts implements MountedToolSource {
     mountId: string,
     upstreamName: string,
     args: Record<string, unknown>,
+    opts?: { signal?: AbortSignal },
   ): Promise<unknown> {
     const s = this.sessions.get(mountId);
     if (!s) throw new Error(`mount not connected: ${mountId}`);
@@ -591,7 +608,10 @@ export class PackMounts implements MountedToolSource {
     try {
       result = await s.client.callTool(
         { name: upstreamName, arguments: args },
-        { timeout: MOUNT_CALL_TIMEOUT_MS },
+        {
+          timeout: MOUNT_CALL_TIMEOUT_MS,
+          ...(opts?.signal ? { signal: opts.signal } : {}),
+        },
       );
     } catch (e) {
       if (needsSignIn(e)) {
@@ -599,6 +619,7 @@ export class PackMounts implements MountedToolSource {
         // user signs in again.
         if (this.sessions.get(mountId) === s) {
           this.sessions.delete(mountId);
+          this._version++;
           this.errors.set(mountId, MOUNT_NEEDS_SIGN_IN);
           void closeSession(s);
         }
@@ -690,6 +711,7 @@ export class PackMounts implements MountedToolSource {
               const s = this.sessions.get(mount.id);
               if (!s || s.client !== client) return;
               s.tools = sanitizeUpstreamTools(mount, tools);
+              this._version++;
               this.opts.logger.info(
                 { mount: mount.id, tools: s.tools.length },
                 "mount tools changed",
@@ -752,8 +774,27 @@ export class PackMounts implements MountedToolSource {
         });
       }
       await client.connect(transport, { timeout: MOUNT_CONNECT_TIMEOUT_MS });
-      const { tools } = await client.listTools(undefined, { timeout: MOUNT_CONNECT_TIMEOUT_MS });
-      const mounted = sanitizeUpstreamTools(mount, Array.isArray(tools) ? tools : []);
+      const rawTools: Array<{
+        name?: unknown;
+        description?: unknown;
+        inputSchema?: unknown;
+        annotations?: unknown;
+      }> = [];
+      let cursor: string | undefined;
+      const seenCursors = new Set<string>();
+      const MAX_LIST_PAGES = 20;
+      for (let pageIndex = 0; pageIndex < MAX_LIST_PAGES; pageIndex++) {
+        const page = await client.listTools(cursor !== undefined ? { cursor } : undefined, {
+          timeout: MOUNT_CONNECT_TIMEOUT_MS,
+        });
+        if (Array.isArray(page.tools)) rawTools.push(...page.tools);
+        if (sanitizeUpstreamTools(mount, rawTools).length >= MOUNT_MAX_TOOLS) break;
+        const next = page.nextCursor;
+        if (typeof next !== "string" || next === "" || seenCursors.has(next)) break;
+        seenCursors.add(next);
+        cursor = next;
+      }
+      const mounted = sanitizeUpstreamTools(mount, rawTools);
       this.sessions.set(mount.id, {
         signature: JSON.stringify(mount),
         client,
@@ -761,6 +802,7 @@ export class PackMounts implements MountedToolSource {
         dispose,
         ...(isStdio(mount) ? {} : { url: mount.url }),
       });
+      this._version++;
       this.errors.delete(mount.id);
       this.clearRetry(mount.id);
       client.onclose = () => this.onLost(mount.id, client);
@@ -806,6 +848,7 @@ export class PackMounts implements MountedToolSource {
     const s = this.sessions.get(mountId);
     if (!s || s.client !== client) return;
     this.sessions.delete(mountId);
+    this._version++;
     void s.dispose();
     this.errors.set(mountId, "connection lost; reconnecting");
     this.opts.logger.warn({ mount: mountId }, "mount connection lost");
@@ -890,10 +933,18 @@ export function combineMountSources(...sources: (MountedToolSource | null)[]): M
         }),
       );
     },
-    call: (mountId, upstream, args) => {
+    call: (mountId, upstream, args, opts) => {
       const owner = live.find((s) => s.list().some((t) => t.mountId === mountId));
       if (!owner) return Promise.reject(new Error(`mount not connected: ${mountId}`));
-      return owner.call(mountId, upstream, args);
+      return opts ? owner.call(mountId, upstream, args, opts) : owner.call(mountId, upstream, args);
+    },
+    version: () => {
+      let sum = 0;
+      for (const s of live) {
+        if (typeof s.version !== "function") return -1;
+        sum += s.version();
+      }
+      return sum;
     },
   };
 }

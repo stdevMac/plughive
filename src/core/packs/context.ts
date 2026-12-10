@@ -65,6 +65,8 @@ import {
   type ArtifactRef,
   type CapabilityProviderInfo,
   type CapabilityRunOptions,
+  FETCH_CLEANUP_DEFAULT_TIMEOUT_MS,
+  FETCH_CLEANUP_MAX_TIMEOUT_MS,
   FETCH_DEFAULT_TIMEOUT_MS,
   FETCH_MAX_TIMEOUT_MS,
   type LlmChatRequest,
@@ -948,7 +950,7 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
   const secretOwner = {};
   if (fromEnvironment) host.store.declareNames(allowed, secretOwner);
 
-  const usable = (name: string) => {
+  const checkDeclared = (name: string) => {
     alive();
     const decl = typeof name === "string" ? declared.get(name) : undefined;
     if (!decl) {
@@ -967,6 +969,10 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
         "denied",
       );
     }
+    return decl;
+  };
+  const usable = (name: string) => {
+    const decl = checkDeclared(name);
     if (!allowed.has(decl.name)) {
       throw new PackPermissionError(
         id,
@@ -991,6 +997,14 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
         });
       }
       return value;
+    },
+    async getOptional(name) {
+      const decl = checkDeclared(name);
+      if (!allowed.has(decl.name)) return null;
+      const value = fromEnvironment
+        ? await host.store.get(decl.name)
+        : await host.store.getStored(decl.name);
+      return value === null || value === "" ? null : value;
     },
     async has(name) {
       const decl = usable(name);
@@ -1067,17 +1081,20 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
   const fetchWith = (signal: AbortSignal, observer?: FetchObserver): PackContext["fetch"] => {
     return async (input, rawInit?: PackFetchInit) => {
       alive();
-      const { timeoutMs: rawTimeout, ...init } = rawInit ?? {};
+      const { timeoutMs: rawTimeout, ignoreAbort, ...init } = rawInit ?? {};
       if (
         rawTimeout !== undefined &&
         (typeof rawTimeout !== "number" || !Number.isFinite(rawTimeout) || rawTimeout <= 0)
       ) {
         throw new TypeError("fetch timeoutMs must be a positive, finite number");
       }
-      const timeoutMs = Math.min(
-        Math.floor(rawTimeout ?? FETCH_DEFAULT_TIMEOUT_MS),
-        FETCH_MAX_TIMEOUT_MS,
-      );
+      const timeoutMs =
+        ignoreAbort === true
+          ? Math.min(
+              Math.floor(rawTimeout ?? FETCH_CLEANUP_DEFAULT_TIMEOUT_MS),
+              FETCH_CLEANUP_MAX_TIMEOUT_MS,
+            )
+          : Math.min(Math.floor(rawTimeout ?? FETCH_DEFAULT_TIMEOUT_MS), FETCH_MAX_TIMEOUT_MS);
       let url: URL | null = null;
       try {
         url = new URL(input instanceof Request ? input.url : String(input));
@@ -1110,10 +1127,13 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
       );
       headers.set(PACK_MARKER_HEADER, id);
       // The deadline covers the whole exchange: aborting the signal after the
-      // headers arrived also errors the body stream.
+      // headers arrived also errors the body stream. Cleanup requests
+      // (`ignoreAbort: true`) ignore the per-call abort signal so they can
+      // cancel/delete upstream jobs, while still aborting on pack unload.
+      const baseSignal = ignoreAbort === true ? lifetime.signal : signal;
       const deadline = AbortSignal.timeout(timeoutMs);
       const merged = AbortSignal.any(
-        init.signal ? [init.signal, signal, deadline] : [signal, deadline],
+        init.signal ? [init.signal, baseSignal, deadline] : [baseSignal, deadline],
       );
       const finalInit = { ...init, headers, signal: merged };
       const method = (
@@ -1754,13 +1774,17 @@ export function createPackContext(opts: CreatePackContextOptions): ScopedPackCon
         const out = routed ?? (await (host.llm as HostLlm)(req, signal));
         const latencyMs = Date.now() - start;
         host.logger.info({ pack: id, tool: toolName, model: out.model, latencyMs }, "llm.chat");
-        host.usage?.record({
-          tool: "llm.chat",
-          costUsd: out.costUsd ?? null,
-          latencyMs,
-          status: "ok",
-          meta: { ...meta, model: out.model },
-        });
+        // Routed `chat` capability calls are already recorded (and cost-scoped)
+        // by CapabilityRouter.record(); only record here for the legacy host.llm fallback.
+        if (!routed) {
+          host.usage?.record({
+            tool: "llm.chat",
+            costUsd: out.costUsd ?? null,
+            latencyMs,
+            status: "ok",
+            meta: { ...meta, model: out.model },
+          });
+        }
         return out;
       } catch (err) {
         const latencyMs = Date.now() - start;

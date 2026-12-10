@@ -15,12 +15,12 @@
 //
 // A provider outside the profile is not routed to, not listed, and an explicit
 // `provider` naming it is answered like one that does not exist.
-import { type Profile, profileExposesPack, resolveExposure } from "../profiles.js";
+import { type Profile, profileAllowsTool, profileExposesPack } from "../profiles.js";
 import type { RegisteredTool } from "../tools/registry.js";
 import { DEFAULT_PROFILE_ID, type RequestScope } from "./scope.js";
 
 export interface ScopeBuilderOptions {
-  registry: { list(): RegisteredTool[] };
+  registry: { list(): RegisteredTool[]; get?(name: string): RegisteredTool | undefined };
   /** Looks a profile up by id. Absent: no profiles, nothing is restricted. */
   profile?: (id: string) => Profile | undefined;
   /** The daemon's own origin. */
@@ -43,7 +43,7 @@ export function createScopeBuilder(opts: ScopeBuilderOptions): ScopeFor {
       allows: (name) => {
         const profile = lookup(id);
         if (!profile) return false;
-        return resolveExposure(profile, opts.registry).exposed.some((t) => t.name === name);
+        return profileAllowsTool(profile, opts.registry, name);
       },
       // Every profile, the default one included: its excludes also stop
       // capability provider routing (the default ships with none, so it still

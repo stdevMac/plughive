@@ -35,11 +35,26 @@
 // A cookie makes the browser rules matter: the app-wide Origin guard and the
 // CSRF rule of every /api router stay in force on top of this.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+  chmodSync,
+  closeSync,
+  constants as fsConstants,
+  fstatSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
 import express, { type Express, type NextFunction, type Request, type Response } from "express";
+import { atomicReplaceSync } from "../../lib/platform.js";
 import { csrfGuard } from "./csrf.js";
 import type { OriginPolicy } from "./origin.js";
 
 export const SESSION_COOKIE = "plughive_session";
+export const SESSIONS_FILE = "sessions.json";
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const MAX_SESSIONS = 64;
 export const MAX_FAILED_LOGINS = 10;
@@ -48,10 +63,20 @@ export const MAX_TRACKED_ADDRESSES = 1024;
 export const FAILED_LOGIN_WINDOW_MS = 60_000;
 const SESSION_BODY_LIMIT = "4kb";
 const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+const SESSION_HASH_PATTERN = /^[0-9a-f]{64}$/;
+const MAX_SESSIONS_FILE_BYTES = 64 * 1024;
+/** Only rewrite sessions.json on sliding touch when expiry advances by at least 60s. */
+const TOUCH_PERSIST_INTERVAL_MS = 60_000;
 
 export interface AdminAuthOptions {
   /** The admin token. */
   token: string;
+  /**
+   * Optional daemon home directory. When provided, SHA-256 hashes of active
+   * session IDs (never raw cookies) are persisted atomically at 0600 in
+   * `<homeDir>/sessions.json` so browser sessions survive daemon restarts.
+   */
+  homeDir?: string;
   /** True when the daemon is reached over https: the cookie is marked Secure. */
   secureCookie?: boolean;
   now?: () => number;
@@ -124,10 +149,130 @@ export function createAdminAuth(opts: AdminAuthOptions): AdminAuth {
   let globalFailures: number[] = [];
 
   const keyOf = (id: string) => sha256(id).toString("hex");
+  const sessionsPath = opts.homeDir ? join(opts.homeDir, SESSIONS_FILE) : null;
+
+  const persist = () => {
+    if (!opts.homeDir || !sessionsPath) return;
+    try {
+      mkdirSync(opts.homeDir, { recursive: true, mode: 0o700 });
+      const payload = JSON.stringify(
+        {
+          version: 1,
+          sessions: [...sessions.entries()].map(([hash, expires]) => ({ hash, expires })),
+        },
+        null,
+        2,
+      );
+      const tmp = join(
+        opts.homeDir,
+        `.${SESSIONS_FILE}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`,
+      );
+      let fd: number | undefined;
+      try {
+        fd = openSync(
+          tmp,
+          fsConstants.O_WRONLY |
+            fsConstants.O_CREAT |
+            fsConstants.O_EXCL |
+            (fsConstants.O_NOFOLLOW ?? 0),
+          0o600,
+        );
+        writeSync(fd, `${payload}\n`, undefined, "utf8");
+        fsyncSync(fd);
+        closeSync(fd);
+        fd = undefined;
+        atomicReplaceSync(tmp, sessionsPath);
+        chmodSync(sessionsPath, 0o600);
+      } catch {
+        if (fd !== undefined) {
+          try {
+            closeSync(fd);
+          } catch {
+            // ignore
+          }
+        }
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // Best-effort persistence: in-memory auth still operates.
+    }
+  };
+
+  const loadPersisted = () => {
+    if (!sessionsPath) return;
+    let fd: number | undefined;
+    try {
+      fd = openSync(sessionsPath, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+      const st = fstatSync(fd);
+      if (!st.isFile() || st.size <= 0 || st.size > MAX_SESSIONS_FILE_BYTES) return;
+      const buf = Buffer.alloc(st.size);
+      let read = 0;
+      while (read < st.size) {
+        const n = readSync(fd, buf, read, st.size - read, read);
+        if (n === 0) break;
+        read += n;
+      }
+      const parsed = JSON.parse(buf.subarray(0, read).toString("utf8")) as {
+        version?: unknown;
+        sessions?: unknown;
+      };
+      if (parsed?.version !== 1 || !Array.isArray(parsed.sessions)) return;
+      const t = now();
+      let pruned = false;
+      for (const entry of parsed.sessions) {
+        if (!entry || typeof entry !== "object") {
+          pruned = true;
+          continue;
+        }
+        const { hash, expires } = entry as { hash?: unknown; expires?: unknown };
+        if (
+          typeof hash !== "string" ||
+          !SESSION_HASH_PATTERN.test(hash) ||
+          typeof expires !== "number" ||
+          !Number.isFinite(expires) ||
+          expires <= t
+        ) {
+          pruned = true;
+          continue;
+        }
+        sessions.delete(hash);
+        sessions.set(hash, expires);
+      }
+      while (sessions.size > maxSessions) {
+        const oldest = sessions.keys().next().value;
+        if (oldest === undefined) break;
+        sessions.delete(oldest);
+        pruned = true;
+      }
+      if (pruned) persist();
+    } catch {
+      // Missing, unreadable, symlinked or corrupt file: start with empty sessions.
+    } finally {
+      if (fd !== undefined) {
+        try {
+          closeSync(fd);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  };
+  loadPersisted();
 
   const sweep = () => {
     const t = now();
-    for (const [key, expires] of sessions) if (expires <= t) sessions.delete(key);
+    let removed = false;
+    for (const [key, expires] of sessions) {
+      if (expires <= t) {
+        sessions.delete(key);
+        removed = true;
+      }
+    }
+    if (removed) persist();
   };
 
   /** A live session id: its expiry slides and it becomes the most recently used. */
@@ -137,8 +282,14 @@ export function createAdminAuth(opts: AdminAuthOptions): AdminAuth {
     const expires = sessions.get(key);
     if (expires === undefined) return false;
     sessions.delete(key);
-    if (expires <= now()) return false;
-    sessions.set(key, now() + SESSION_TTL_MS);
+    const t = now();
+    if (expires <= t) {
+      persist();
+      return false;
+    }
+    const nextExpires = t + SESSION_TTL_MS;
+    sessions.set(key, nextExpires);
+    if (nextExpires - expires >= TOUCH_PERSIST_INTERVAL_MS) persist();
     return true;
   };
 
@@ -151,6 +302,7 @@ export function createAdminAuth(opts: AdminAuthOptions): AdminAuth {
     }
     const id = randomBytes(32).toString("base64url");
     sessions.set(keyOf(id), now() + SESSION_TTL_MS);
+    persist();
     return id;
   };
 
@@ -281,7 +433,9 @@ export function createAdminAuth(opts: AdminAuthOptions): AdminAuth {
       });
       router.delete("/", (req, res) => {
         const id = cookieOf(req, SESSION_COOKIE);
-        if (id && SESSION_ID_PATTERN.test(id)) sessions.delete(keyOf(id));
+        if (id && SESSION_ID_PATTERN.test(id) && sessions.delete(keyOf(id))) {
+          persist();
+        }
         res.set("Set-Cookie", cookie("", 0));
         res.json({ ok: true, authenticated: false });
       });

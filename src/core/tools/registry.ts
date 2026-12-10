@@ -8,7 +8,12 @@
 // `call()` owns the result envelope ({ok,result} / {ok:false,error}), input
 // validation, secret redaction of results and errors, logging and metering.
 import { z } from "zod";
-import type { ToolAnnotations } from "../pack-api.js";
+import {
+  CapabilityError,
+  PackPermissionError,
+  SpawnError,
+  type ToolAnnotations,
+} from "../pack-api.js";
 import { type ApprovalRef, PolicyError, type PolicyErrorCode } from "../policy/errors.js";
 import type { PolicyGate } from "../policy/gate.js";
 import { MissingSecretError, type Redactor, SECRET_NAME_PATTERN } from "../secrets/index.js";
@@ -100,8 +105,20 @@ export interface RegisteredTool {
   run(input: unknown, callCtx: CallContext): Promise<unknown>;
 }
 
+export type KnownToolCallErrorCode =
+  | "UNKNOWN_TOOL"
+  | "INVALID_ARGUMENTS"
+  | "MISSING_SECRET"
+  | "TOOL_ERROR"
+  | "PACK_PERMISSION_DENIED"
+  | "SPAWN_NOT_INSTALLED"
+  | "SPAWN_NOT_STARTED"
+  | "SPAWN_CANCELLED"
+  | PolicyErrorCode;
+
 export interface ToolCallError {
-  code: "UNKNOWN_TOOL" | "INVALID_ARGUMENTS" | "MISSING_SECRET" | "TOOL_ERROR" | PolicyErrorCode;
+  /** Machine-readable error code (KnownToolCallErrorCode or CapabilityError.code). */
+  code: string;
   message: string;
   retryable: boolean;
   issues?: unknown[];
@@ -111,6 +128,14 @@ export interface ToolCallError {
   helpUrl?: string;
   /** Spend policy errors: the approval request (link where a person decides). */
   approval?: ApprovalRef;
+  /** CapabilityError: suggested wait in ms before retrying (e.g. rate limit). */
+  retryAfterMs?: number;
+  /** CapabilityError: true when upstream may have billed (never retry automatically). */
+  mayHaveCharged?: boolean;
+  /** SpawnError: machine-readable spawn failure code. */
+  spawnCode?: SpawnError["code"];
+  /** PackPermissionError: why the pack permission was denied. */
+  reason?: PackPermissionError["reason"];
 }
 
 export type ToolEnvelope = { ok: true; result: unknown } | { ok: false; error: ToolCallError };
@@ -194,7 +219,14 @@ export interface MountedToolSource {
     /** The upstream's boolean annotation hints. Untrusted. */
     hints?: MountedToolHints;
   }>;
-  call(mountId: string, upstreamName: string, args: Record<string, unknown>): Promise<unknown>;
+  call(
+    mountId: string,
+    upstreamName: string,
+    args: Record<string, unknown>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<unknown>;
+  /** Monotonic version counter incremented when mounted tools change, if supported. */
+  version?(): number;
 }
 
 interface RegistryLogger {
@@ -396,6 +428,8 @@ const silentLogger: RegistryLogger = { info() {}, warn() {}, error() {} };
 export class ToolRegistry {
   private readonly tools = new Map<string, RegisteredTool>();
   private mounts: MountedToolSource | null = null;
+  private readonly mountedSchemaCache = new WeakMap<object, Record<string, unknown>>();
+  private _version = 0;
   private readonly logger: RegistryLogger;
   private pathScrubber: ((text: string) => string) | undefined;
   private readonly logArgs: boolean;
@@ -404,6 +438,19 @@ export class ToolRegistry {
     this.logger = opts.logger ?? silentLogger;
     this.pathScrubber = opts.scrubPaths;
     this.logArgs = opts.logArgs ?? process.env.PLUGHIVE_LOG_ARGS === "1";
+  }
+
+  /**
+   * Monotonic version string reflecting registered pack tools and (when
+   * versioned) mounted tools. Returns null when an unversioned mount source is
+   * attached, so callers know not to memoize across calls.
+   */
+  version(): string | null {
+    if (!this.mounts) return String(this._version);
+    if (typeof this.mounts.version !== "function") return null;
+    const mv = this.mounts.version();
+    if (mv < 0) return null;
+    return `${this._version}:${mv}`;
   }
 
   /**
@@ -426,15 +473,24 @@ export class ToolRegistry {
         origin: tool.origin === "workflow" ? "workflow" : "native",
       });
     }
+    if (tools.length > 0) this._version++;
   }
 
   unregisterPack(packId: string): void {
-    for (const [name, tool] of this.tools) if (tool.packId === packId) this.tools.delete(name);
+    let removed = false;
+    for (const [name, tool] of this.tools) {
+      if (tool.packId === packId) {
+        this.tools.delete(name);
+        removed = true;
+      }
+    }
+    if (removed) this._version++;
   }
 
   /** Expose tools of mounted upstream servers, evaluated on every list/get. */
   attachMounts(source: MountedToolSource): void {
     this.mounts = source;
+    this._version++;
   }
 
   private mountedTools(): RegisteredTool[] {
@@ -444,18 +500,30 @@ export class ToolRegistry {
     for (const t of source.list()) {
       // A mount can never shadow a pack tool (pack names cannot contain "__").
       if (this.tools.has(t.qualifiedName) || isReservedToolName(t.qualifiedName)) continue;
+      // Sanitize each mounted tool's schema once per tool object instead of
+      // re-running JSON.stringify/JSON.parse on every list()/get().
+      let schema = this.mountedSchemaCache.get(t);
+      if (!schema) {
+        schema = sanitizeMountedSchema(t.inputSchema) ?? DYNAMIC_SCHEMA;
+        this.mountedSchemaCache.set(t, schema);
+      }
       out.push({
         name: t.qualifiedName,
         packId: MOUNT_PACK_ID,
         origin: "mounted",
         description: `[${t.prefix}] ${t.description}`,
-        inputSchema: sanitizeMountedSchema(t.inputSchema) ?? DYNAMIC_SCHEMA,
+        inputSchema: schema,
         annotations: mountedAnnotations(t.hints),
         tags: [`mount:${t.mountId}`],
         requiresSecrets: [],
         longRunning: false,
         input: DynamicInput,
-        run: (input) => source.call(t.mountId, t.upstreamName, input as Record<string, unknown>),
+        run: (input, callCtx) =>
+          callCtx.signal
+            ? source.call(t.mountId, t.upstreamName, input as Record<string, unknown>, {
+                signal: callCtx.signal,
+              })
+            : source.call(t.mountId, t.upstreamName, input as Record<string, unknown>),
       });
     }
     return out;
@@ -598,6 +666,41 @@ export class ToolRegistry {
         message: capMessage(this.scrub(this.redact(e.message))),
         retryable: e.code === "APPROVAL_REQUIRED",
         ...(e.approval ? { approval: this.redact({ ...e.approval }) } : {}),
+      };
+    }
+    if (e instanceof CapabilityError) {
+      const code =
+        typeof e.code === "string" && /^[A-Z][A-Z0-9_]{0,63}$/.test(e.code)
+          ? e.code
+          : "CAPABILITY_ERROR";
+      return {
+        code,
+        message: capMessage(this.scrub(this.redact(e.message))),
+        retryable: e.retryable,
+        ...(e.retryAfterMs !== null ? { retryAfterMs: e.retryAfterMs } : {}),
+        ...(e.mayHaveCharged ? { mayHaveCharged: true } : {}),
+      };
+    }
+    if (e instanceof SpawnError) {
+      const spawnCodeMap: Record<SpawnError["code"], ToolCallError["code"]> = {
+        not_installed: "SPAWN_NOT_INSTALLED",
+        not_started: "SPAWN_NOT_STARTED",
+        cancelled: "SPAWN_CANCELLED",
+      };
+      return {
+        code: spawnCodeMap[e.code] ?? "TOOL_ERROR",
+        spawnCode: e.code,
+        message: capMessage(this.scrub(this.redact(e.message))),
+        retryable: false,
+      };
+    }
+    if (e instanceof PackPermissionError) {
+      return {
+        code: "PACK_PERMISSION_DENIED",
+        pack: tool.packId,
+        reason: e.reason,
+        message: capMessage(this.scrub(this.redact(e.message))),
+        retryable: false,
       };
     }
     let msg: string;

@@ -262,14 +262,14 @@ describe("built-in media and mounts packs", () => {
       JSON.stringify({
         ...base,
         id: "umount",
-        secrets: [{ name: "EXA_API_KEY" }],
+        secrets: [{ name: "USER_MOUNT_API_KEY" }],
         mounts: [
           {
             id: "uu",
             name: "U",
             transport: "http",
             url: "https://mcp.example.com/mcp",
-            headers: { "x-api-key": "${secret:EXA_API_KEY}" },
+            headers: { "x-api-key": "${secret:USER_MOUNT_API_KEY}" },
             prefix: "umine",
             auth: "header",
             enabledByDefault: true,
@@ -292,16 +292,16 @@ describe("built-in media and mounts packs", () => {
     await loader.enable("umount", { grants: [] });
     await loader.setMountEnabled("umount/uu", true);
     mine = (await loader.listMounts()).find((m) => m.id === "umount/uu");
-    expect(mine?.secrets).toEqual([{ name: "EXA_API_KEY", present: false }]);
+    expect(mine?.secrets).toEqual([{ name: "USER_MOUNT_API_KEY", present: false }]);
     expect((await loader.resolvedMounts()).map((m) => m.id)).not.toContain("umount/uu");
 
     // With the grant: filled.
-    await loader.enable("umount", { grants: ["EXA_API_KEY"] });
+    await loader.enable("umount", { grants: ["USER_MOUNT_API_KEY"] });
     // M1: granted, but a user pack's mount is filled from the store, never the environment.
     expect((await loader.resolvedMounts()).map((m) => m.id)).not.toContain("umount/uu");
-    await host.store.set("EXA_API_KEY", "fixture-exa");
+    await host.store.set("USER_MOUNT_API_KEY", "fixture-user-mount");
     const resolved = (await loader.resolvedMounts()).find((m) => m.id === "umount/uu");
-    expect(resolved?.headers).toEqual({ "x-api-key": "fixture-exa" });
+    expect(resolved?.headers).toEqual({ "x-api-key": "fixture-user-mount" });
     await loader.close();
   });
 });

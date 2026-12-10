@@ -92,12 +92,15 @@ export type {
   CapabilityOutput,
   CapabilityParsedInput,
 } from "./capabilities/schemas.js";
-import type {
-  CapabilityInput,
-  CapabilityName,
-  CapabilityOutput,
-  CapabilityParsedInput,
+import {
+  CAPABILITY_NAMES,
+  CAPABILITY_SCHEMAS,
+  type CapabilityInput,
+  type CapabilityName,
+  type CapabilityOutput,
+  type CapabilityParsedInput,
 } from "./capabilities/schemas.js";
+import { UnsafePathError, openInside, readFileCapped, resolveInside } from "./fs/safe-path.js";
 
 /** Pack API version this daemon implements (defined in packs/api-version.ts). */
 export { PACK_API_VERSION };
@@ -135,6 +138,12 @@ export interface PackSecrets {
    * that are undeclared or (user packs) that the user did not grant.
    */
   get(name: string): Promise<string>;
+  /**
+   * Value of a declared secret, or null when it is not set (or, for user packs,
+   * when the user did not grant it). Still throws PackPermissionError for
+   * undeclared or denied secret names.
+   */
+  getOptional(name: string): Promise<string | null>;
   has(name: string): Promise<boolean>;
 }
 
@@ -383,6 +392,13 @@ export interface PackFetchInit extends RequestInit {
    * TimeoutError. A caller `signal` still applies as well.
    */
   timeoutMs?: number;
+  /**
+   * True for short cleanup/cancellation HTTP requests sent after the current
+   * call's `ctx.signal` has already aborted (e.g. cancelling an upstream job).
+   * Ignores the per-call abort signal, still aborts when the pack unloads, and
+   * caps the timeout to `FETCH_CLEANUP_MAX_TIMEOUT_MS` (default 10s, max 30s).
+   */
+  ignoreAbort?: boolean;
 }
 
 export type PackFetch = (input: string | URL | Request, init?: PackFetchInit) => Promise<Response>;
@@ -390,6 +406,9 @@ export type PackFetch = (input: string | URL | Request, init?: PackFetchInit) =>
 /** Default and maximum of `PackFetchInit.timeoutMs`. */
 export const FETCH_DEFAULT_TIMEOUT_MS = 60_000;
 export const FETCH_MAX_TIMEOUT_MS = 15 * 60_000;
+/** Default and maximum timeout when `PackFetchInit.ignoreAbort` is true. */
+export const FETCH_CLEANUP_DEFAULT_TIMEOUT_MS = 10_000;
+export const FETCH_CLEANUP_MAX_TIMEOUT_MS = 30_000;
 
 // ---------------------------------------------------------------------------
 // Capabilities
@@ -755,6 +774,15 @@ export interface PackApi {
   readonly MissingSecretError: typeof MissingSecretError;
   readonly SpawnError: typeof SpawnError;
   readonly CapabilityError: typeof CapabilityError;
+  readonly PackPermissionError: typeof PackPermissionError;
+  readonly UnsafePathError: typeof UnsafePathError;
+  readonly openInside: typeof openInside;
+  readonly readFileCapped: typeof readFileCapped;
+  readonly resolveInside: typeof resolveInside;
+  readonly ARTIFACT_KINDS: typeof ARTIFACT_KINDS;
+  readonly CAPABILITY_NAMES: typeof CAPABILITY_NAMES;
+  readonly CAPABILITY_SCHEMAS: typeof CAPABILITY_SCHEMAS;
+  readonly FETCH_DEFAULT_TIMEOUT_MS: typeof FETCH_DEFAULT_TIMEOUT_MS;
 }
 
 export type PackFactory = (api: PackApi) => PackDefinition | Promise<PackDefinition>;
@@ -764,6 +792,8 @@ export type PackFactory = (api: PackApi) => PackDefinition | Promise<PackDefinit
 Object.freeze(MissingSecretError.prototype);
 Object.freeze(SpawnError.prototype);
 Object.freeze(CapabilityError.prototype);
+Object.freeze(PackPermissionError.prototype);
+Object.freeze(UnsafePathError.prototype);
 
 /** The one frozen API object factories receive (never the module namespace). */
 export const packApi: PackApi = Object.freeze({
@@ -776,4 +806,13 @@ export const packApi: PackApi = Object.freeze({
   MissingSecretError,
   SpawnError,
   CapabilityError,
+  PackPermissionError,
+  UnsafePathError,
+  openInside,
+  readFileCapped,
+  resolveInside,
+  ARTIFACT_KINDS,
+  CAPABILITY_NAMES,
+  CAPABILITY_SCHEMAS,
+  FETCH_DEFAULT_TIMEOUT_MS,
 });

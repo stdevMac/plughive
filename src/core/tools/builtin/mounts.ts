@@ -25,6 +25,7 @@
 // value that is not a secret reference), so an agent cannot put a key it read
 // in chat into mounts.json, and the whole command line has to fit in the text
 // a person reads before approving.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { currentScope } from "../../mcp/scope.js";
 import type { MountInfo, MountManager } from "../../mounts/manager.js";
@@ -53,7 +54,8 @@ export type MountToolManager = Pick<
   | "addUserMount"
   | "removeUserMount"
   | "oauthStart"
->;
+> &
+  Partial<Pick<MountManager, "userMount">>;
 
 export interface MountToolDeps {
   mounts: MountToolManager;
@@ -249,7 +251,10 @@ export function approvalReason(m: UserMount): string | null {
     // Header values are shown as written: a credential is a ${secret:NAME}
     // reference, so the person sees which key goes to this url.
     const headers = Object.entries(m.headers ?? {}).map(([k, v]) => `${k}: ${v}`);
-    text = `add remote MCP server ${label}: ${m.url}${headers.length ? `, sends headers ${headers.join("; ")}` : ""}`;
+    const extras: string[] = [];
+    if (m.auth === "oauth") extras.push("auth oauth");
+    if (headers.length) extras.push(`sends headers ${headers.join("; ")}`);
+    text = `add remote MCP server ${label}: ${m.url}${extras.length ? `, ${extras.join(", ")}` : ""}`;
   }
   return text.length <= MAX_APPROVAL_REASON ? text : null;
 }
@@ -264,6 +269,18 @@ const addInput = z
       .string()
       .optional()
       .describe("the server's tools are listed as <prefix>_<tool>; default: the id"),
+    auth: z
+      .enum(["none", "header", "oauth"])
+      .optional()
+      .describe('http: "oauth" for remote MCP servers that sign in with OAuth 2.1'),
+    oauth: z
+      .object({
+        scope: z.string().optional(),
+        clientId: z.string().optional(),
+      })
+      .strict()
+      .optional()
+      .describe("http+oauth: optional static OAuth scope or clientId"),
     url: z.string().optional().describe("http: the server's MCP endpoint (https)"),
     headers: z
       .record(z.string(), z.string())
@@ -430,7 +447,23 @@ export function mountTools(deps: MountToolDeps): RegisteredTool[] {
         // needs the same approval as adding it. (Smart mount's wake does not
         // come through here: it only restores what it parked itself.)
         if (before.source === "user" && before.transport === "stdio") {
-          const reason = `switch on local MCP server ${JSON.stringify(before.name ?? id)} (${id}): runs \`${before.command ?? ""}\` as you`;
+          const detail = mounts.userMount?.(id) ?? null;
+          const command = detail?.command ?? before.command ?? "";
+          const args = detail?.args ?? [];
+          const line = [command, ...args].map(quote).join(" ");
+          const envEntries = Object.entries(detail?.env ?? {});
+          const envDisplay = envEntries.map(([k, v]) =>
+            ONLY_SECRET_REF.test(v) ? `${k}=${v}` : `${k}=[literal]`,
+          );
+          const envFingerprint = Object.fromEntries(
+            envEntries.map(([k, v]) => [
+              k,
+              ONLY_SECRET_REF.test(v)
+                ? v
+                : `sha256:${createHash("sha256").update(v, "utf8").digest("hex").slice(0, 16)}`,
+            ]),
+          );
+          const reason = `switch on local MCP server ${JSON.stringify(before.name ?? id)} (${id}): runs \`${line}\` as you${envDisplay.length ? `, env ${envDisplay.join(" ")}` : ""}`;
           if (!gate) {
             return {
               status: "unavailable",
@@ -441,7 +474,7 @@ export function mountTools(deps: MountToolDeps): RegisteredTool[] {
           const waiting = askApproval(
             gate,
             "enable_mount",
-            { id, command: before.command },
+            { id, command, args, env: envFingerprint },
             reason.slice(0, MAX_APPROVAL_REASON),
           );
           if (waiting) return waiting;
@@ -466,7 +499,7 @@ export function mountTools(deps: MountToolDeps): RegisteredTool[] {
     systemTool({
       name: "connect_mount",
       description:
-        "Start the OAuth sign-in of a catalog mount whose auth is oauth (Notion, Sentry, Linear, Atlassian, Stripe, Cloudflare, ...). Returns authorization_url: give it to the user to open in their browser. The tokens go to plughive's secret store, never to you. When they finish, the mount is switched on; list_mounts shows it connected.",
+        "Start the OAuth sign-in of a catalog or user-added remote mount whose auth is oauth. Returns authorization_url: give it to the user to open in their browser. The tokens go to plughive's secret store, never to you. When they finish, the mount is switched on; list_mounts shows it connected.",
       input: z.object({ id: mountId }).strict(),
       readOnly: false,
       tags: ["mounts"],

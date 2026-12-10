@@ -47,31 +47,60 @@ function clientInfoOf(msg: unknown): { name: string; version: string | null } | 
   return { name, version: clean((info as { version?: unknown }).version) };
 }
 
+export type AgentChangeListener = (agents: SeenAgent[]) => void;
+
 export class RecentAgents {
   private readonly seen = new Map<string, SeenAgent>();
+  private readonly listeners = new Set<AgentChangeListener>();
   constructor(private readonly now: () => number = Date.now) {}
+
+  /** Subscribe to new/updated agent notifications. Returns an unsubscribe function. */
+  onChange(listener: AgentChangeListener): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
 
   /** Note the client named in a JSON-RPC body (a message or a batch). */
   note(body: unknown, profile: string): void {
     const msgs = Array.isArray(body) ? body.slice(0, 16) : [body];
+    let changed = false;
     for (const m of msgs) {
       const info = clientInfoOf(m);
       if (!info) continue;
       const key = `${profile}\u0000${info.name}`;
       const t = this.now();
       const prev = this.seen.get(key);
-      this.seen.delete(key);
-      this.seen.set(key, {
+      const next: SeenAgent = {
         name: info.name,
         version: info.version ?? prev?.version ?? null,
         profile,
         first_seen: prev?.first_seen ?? t,
         last_seen: t,
-      });
+      };
+      const isInit =
+        m !== null && typeof m === "object" && (m as { method?: unknown }).method === "initialize";
+      if (!prev || prev.version !== next.version || isInit) {
+        changed = true;
+      }
+      this.seen.delete(key);
+      this.seen.set(key, next);
       while (this.seen.size > MAX_AGENTS) {
         const oldest = this.seen.keys().next().value;
         if (oldest === undefined) break;
         this.seen.delete(oldest);
+        changed = true;
+      }
+    }
+    if (changed && this.listeners.size > 0) {
+      const snapshot = this.list();
+      for (const listener of this.listeners) {
+        try {
+          listener(snapshot);
+        } catch {
+          // Listeners must never break MCP request handling.
+        }
       }
     }
   }

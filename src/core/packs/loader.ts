@@ -171,6 +171,16 @@ export interface PackStatus {
   review: PackReview | null;
 }
 
+/** Lightweight in-memory pack summary for SSE polling (no disk or secret probes). */
+export interface PackSummary {
+  id: string;
+  state: PackState;
+  enabled: boolean;
+  error: string | null;
+  tools: number;
+  providers: number;
+}
+
 export type ConsentRisk = "normal" | "high";
 
 export interface ConsentItem {
@@ -380,6 +390,8 @@ export function defaultBuiltinPacksDir(): string {
 
 const DEFAULT_LOAD_TIMEOUT_MS = 10_000;
 const DEFAULT_UNLOAD_GRACE_MS = 5_000;
+/** Bounded concurrency for preparing packs during startup. */
+const STARTUP_PREP_CONCURRENCY = 8;
 /** Entry file -> hash of the content first imported under its plain URL. */
 const IMPORTED_ENTRY_HASH = new Map<string, string>();
 
@@ -893,6 +905,8 @@ export class PackLoader {
       this.writeState(state);
       entry.enabled = true;
       await this.reloadEntry(entry, state);
+    }).then(async () => {
+      await this.opts.onMountsChanged?.();
     });
   }
 
@@ -911,6 +925,8 @@ export class PackLoader {
         entry.error = null;
         entry.review = null;
       }
+    }).then(async () => {
+      await this.opts.onMountsChanged?.();
     });
   }
 
@@ -919,6 +935,8 @@ export class PackLoader {
     return this.serial(async () => {
       const entry = this.refresh(id);
       await this.reloadEntry(entry, this.readState(), true);
+    }).then(async () => {
+      await this.opts.onMountsChanged?.();
     });
   }
 
@@ -1066,6 +1084,22 @@ export class PackLoader {
         workflowErrors: e.loaded?.workflowErrors ?? [],
         mounts: e.manifest?.mounts.map((m) => m.id) ?? [],
         review: e.review,
+      });
+    }
+    return out;
+  }
+
+  /** Lightweight synchronous snapshot of pack states for SSE streams (no disk or secret probes). */
+  packSummaries(): PackSummary[] {
+    const out: PackSummary[] = [];
+    for (const e of this.entries.values()) {
+      out.push({
+        id: e.id,
+        state: e.state,
+        enabled: e.enabled,
+        error: e.error,
+        tools: e.loaded?.tools.length ?? 0,
+        providers: e.loaded?.providers.length ?? 0,
       });
     }
     return out;
@@ -1269,6 +1303,7 @@ export class PackLoader {
     await this.settled();
     this.entries.clear();
     const state = this.readState();
+    const toPrepare: Entry[] = [];
     for (const c of this.discover()) {
       const first = this.entries.get(c.id);
       if (first) {
@@ -1295,7 +1330,43 @@ export class PackLoader {
         review: null,
       };
       this.entries.set(c.id, entry);
-      await this.reloadEntry(entry, state);
+      if (this.checkPreloadGates(entry, state)) {
+        toPrepare.push(entry);
+      }
+    }
+
+    // Prepare eligible packs concurrently with bounded parallelism, then
+    // register tools and capability providers in deterministic sorted order.
+    const outcomes = new Array<{ fresh?: LoadedPack; error?: unknown }>(toPrepare.length);
+    let cursor = 0;
+    const workers = Math.min(STARTUP_PREP_CONCURRENCY, toPrepare.length);
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        while (cursor < toPrepare.length) {
+          const idx = cursor++;
+          const entry = toPrepare[idx] as Entry;
+          const persisted = state.packs[entry.id];
+          try {
+            const fresh = await this.prepare(entry, persisted, {
+              ...(persisted?.settings ?? {}),
+              ...(this.opts.settingsOverrides?.[entry.id] ?? {}),
+            });
+            outcomes[idx] = { fresh };
+          } catch (error) {
+            outcomes[idx] = { error };
+          }
+        }
+      }),
+    );
+
+    for (let i = 0; i < toPrepare.length; i++) {
+      const entry = toPrepare[i] as Entry;
+      const outcome = outcomes[i];
+      if (!outcome?.fresh) {
+        this.fail(entry, outcome?.error ?? new Error("pack failed to load"));
+        continue;
+      }
+      this.commitLoaded(entry, outcome.fresh, false, undefined);
     }
   }
 
@@ -1457,31 +1528,29 @@ export class PackLoader {
   }
 
   /**
-   * Bring one entry in line with its enabled flag and what is on disk. A
-   * replacement is fully built (import, setup, tools) BEFORE the running
-   * instance is swapped out, so a broken update leaves no gap and other packs
-   * are never touched.
+   * Run synchronous manifest, enabled, consent and snapshot checks for one entry.
+   * Returns true when the entry is ready to `prepare()`, false when handled.
    */
-  private async reloadEntry(entry: Entry, state: PersistedState, keepOld = false): Promise<void> {
-    const { registry, host } = this.opts;
+  private checkPreloadGates(entry: Entry, state: PersistedState): boolean {
+    const { host } = this.opts;
     const persisted = state.packs[entry.id];
     if (!entry.manifest) {
       this.unloadEntry(entry);
       entry.state = "invalid";
-      return;
+      return false;
     }
     if (!entry.enabled) {
       this.unloadEntry(entry);
       entry.state = "disabled";
       entry.review = null;
-      return;
+      return false;
     }
     if (entry.source === "user") {
       const hashes = this.hashes(entry);
       if (hashes.entryHash.startsWith("unhashable:")) {
         this.unloadEntry(entry);
         this.fail(entry, new Error(`not loaded: ${hashes.entryHash.slice(11)}`));
-        return;
+        return false;
       }
       const review = this.reviewOf(entry, persisted, hashes);
       if (review) {
@@ -1493,7 +1562,7 @@ export class PackLoader {
           ? "the pack changed since you enabled it; review and enable it again"
           : "the pack was never reviewed; review and enable it";
         host.logger.warn({ pack: entry.id }, "pack needs review, not loaded");
-        return;
+        return false;
       }
       // Run from a copy that was itself hashed and matches the consent. Without
       // a valid consented hash there is no verified copy, and the live folder
@@ -1507,7 +1576,7 @@ export class PackLoader {
             "not loaded: the pack has no reviewed, hashed copy; review and enable it again",
           ),
         );
-        return;
+        return false;
       }
       const snapshot = this.snapshotFor(entry, consented);
       if (!snapshot) {
@@ -1516,26 +1585,22 @@ export class PackLoader {
         entry.review = this.reviewOf(entry, persisted, { ...hashes, entryHash: "changed" });
         entry.error = "the pack changed while it was being loaded; review and enable it again";
         host.logger.warn({ pack: entry.id }, "pack changed during load, not loaded");
-        return;
+        return false;
       }
       entry.runDir = snapshot;
     }
     entry.review = null;
-    const previousRunDir = entry.loaded?.runDir;
+    return true;
+  }
 
-    let fresh: LoadedPack;
-    try {
-      fresh = await this.prepare(entry, persisted, {
-        ...(persisted?.settings ?? {}),
-        ...(this.opts.settingsOverrides?.[entry.id] ?? {}),
-      });
-    } catch (e) {
-      // Only an explicit reload keeps the old instance: enable() may have
-      // changed grants, and the old instance was built with the old ones.
-      if (!keepOld) this.unloadEntry(entry);
-      this.keepOldOrFail(entry, e);
-      return;
-    }
+  /** Atomically swap a prepared pack into the router and tool registry. */
+  private commitLoaded(
+    entry: Entry,
+    fresh: LoadedPack,
+    keepOld: boolean,
+    previousRunDir: string | undefined,
+  ): void {
+    const { registry } = this.opts;
     const old = entry.loaded;
     const router = this.opts.capabilities;
     try {
@@ -1580,6 +1645,33 @@ export class PackLoader {
         new Set([fresh.runDir, ...(previousRunDir ? [previousRunDir] : [])]),
       );
     }
+  }
+
+  /**
+   * Bring one entry in line with its enabled flag and what is on disk. A
+   * replacement is fully built (import, setup, tools) BEFORE the running
+   * instance is swapped out, so a broken update leaves no gap and other packs
+   * are never touched.
+   */
+  private async reloadEntry(entry: Entry, state: PersistedState, keepOld = false): Promise<void> {
+    if (!this.checkPreloadGates(entry, state)) return;
+    const persisted = state.packs[entry.id];
+    const previousRunDir = entry.loaded?.runDir;
+
+    let fresh: LoadedPack;
+    try {
+      fresh = await this.prepare(entry, persisted, {
+        ...(persisted?.settings ?? {}),
+        ...(this.opts.settingsOverrides?.[entry.id] ?? {}),
+      });
+    } catch (e) {
+      // Only an explicit reload keeps the old instance: enable() may have
+      // changed grants, and the old instance was built with the old ones.
+      if (!keepOld) this.unloadEntry(entry);
+      this.keepOldOrFail(entry, e);
+      return;
+    }
+    this.commitLoaded(entry, fresh, keepOld, previousRunDir);
   }
 
   /**

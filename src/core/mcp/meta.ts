@@ -122,39 +122,173 @@ export function oneLine(description: string, max = 160): string {
 export type SearchableTool = Pick<
   RegisteredTool,
   "name" | "description" | "tags" | "capability" | "packId"
->;
+> & {
+  annotations?: RegisteredTool["annotations"];
+};
 
-function scoreTool(t: SearchableTool, query: string, terms: readonly string[]): number {
+export interface SearchToolsOptions {
+  /** Active capability providers by capability name (e.g. "document.parse" -> ["mistral", "local"]). */
+  capabilityProviders?: ReadonlyMap<string, readonly string[]>;
+}
+
+const STOPWORDS: ReadonlySet<string> = new Set([
+  "a",
+  "an",
+  "and",
+  "are",
+  "as",
+  "at",
+  "be",
+  "by",
+  "can",
+  "do",
+  "for",
+  "from",
+  "how",
+  "i",
+  "in",
+  "into",
+  "is",
+  "it",
+  "me",
+  "my",
+  "of",
+  "on",
+  "or",
+  "please",
+  "that",
+  "the",
+  "this",
+  "to",
+  "with",
+  "you",
+  "your",
+]);
+
+/** Lightweight domain synonyms expanded with reduced weight so direct matches still win. */
+const SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  tts: ["speech", "voice", "audio", "generate_speech"],
+  stt: ["transcribe", "transcription", "speech", "whisper"],
+  ocr: ["parse_document", "document", "parse", "pdf", "extract"],
+  twitter: ["social", "ayrshare", "post", "tweet"],
+  tweet: ["social", "ayrshare", "post", "twitter"],
+  tweets: ["social", "ayrshare", "post", "twitter"],
+  x: ["twitter", "social", "ayrshare"],
+  finance: ["quote", "market", "equity", "alphavantage", "polygon", "ticker"],
+  ticker: ["finance", "quote", "market", "alphavantage", "polygon"],
+  stocks: ["finance", "quote", "market", "alphavantage", "polygon"],
+  quote: ["finance", "market", "alphavantage", "polygon", "price"],
+  price: ["finance", "quote", "market", "alphavantage", "polygon"],
+  earnings: ["finance", "alphavantage", "polygon", "market"],
+  scrape: ["fetch", "web", "firecrawl", "extract"],
+  crawl: ["web", "firecrawl", "fetch", "search"],
+  translate: ["translation", "language", "deepl"],
+  translation: ["translate", "language", "deepl"],
+  embedding: ["embed", "vector"],
+  embeddings: ["embed", "vector"],
+  youtube: ["transcript", "media", "video", "supadata"],
+  subtitles: ["transcript", "captions", "transcribe"],
+  captions: ["transcript", "subtitles", "transcribe"],
+  mail: ["email", "resend", "agentmail"],
+  llm: ["chat", "model"],
+};
+
+function expandTerms(terms: readonly string[]): {
+  direct: string[];
+  synonyms: string[];
+} {
+  const direct = [...terms];
+  const directSet = new Set(direct);
+  const synSet = new Set<string>();
+  for (const term of direct) {
+    const mapped = SYNONYMS[term];
+    if (!mapped) continue;
+    for (const s of mapped) {
+      if (!directSet.has(s)) synSet.add(s);
+    }
+  }
+  return { direct, synonyms: [...synSet] };
+}
+
+function scoreTool(
+  t: SearchableTool,
+  query: string,
+  directTerms: readonly string[],
+  synonymTerms: readonly string[],
+  capabilityProviders?: ReadonlyMap<string, readonly string[]>,
+): number {
   const name = t.name.toLowerCase();
   const nameWords = new Set(words(t.name));
   const descWords = new Set(words(t.description));
   const tagWords = new Set(t.tags.flatMap(words));
   const capWords = new Set(words(t.capability ?? ""));
   const packWords = new Set(words(t.packId));
+  const providerList = t.capability ? (capabilityProviders?.get(t.capability) ?? []) : [];
+  const providerWords = new Set(providerList.flatMap(words));
+
   let score = name === query ? 100 : 0;
-  for (const term of terms) {
-    if (nameWords.has(term)) score += 10;
-    else if (name.includes(term)) score += 6;
-    if (capWords.has(term)) score += 5;
-    if (tagWords.has(term)) score += 4;
-    if (packWords.has(term)) score += 3;
-    if (descWords.has(term)) score += 2;
+  let matchedDirect = 0;
+  for (const term of directTerms) {
+    let termScore = 0;
+    if (nameWords.has(term)) termScore += 10;
+    else if (term.length >= 3 && name.includes(term)) termScore += 4;
+    if (providerWords.has(term)) termScore += 8;
+    if (capWords.has(term)) termScore += 5;
+    if (tagWords.has(term)) termScore += 4;
+    if (packWords.has(term)) termScore += 3;
+    if (descWords.has(term)) termScore += 2;
+    if (termScore > 0) {
+      matchedDirect++;
+      score += termScore;
+    }
+  }
+  if (matchedDirect > 1) {
+    score += matchedDirect * 4;
+  }
+  for (const syn of synonymTerms) {
+    if (name === syn || nameWords.has(syn)) score += 5;
+    if (providerWords.has(syn)) score += 4;
+    if (capWords.has(syn)) score += 4;
+    if (tagWords.has(syn)) score += 3;
+    if (packWords.has(syn)) score += 2;
+    if (descWords.has(syn)) score += 1;
+  }
+  if (score > 0 && name !== query && t.tags.includes("deprecated")) {
+    score = Math.max(1, Math.floor(score * 0.25));
   }
   return score;
 }
 
-/** Rank `tools` for `query`: score descending, then name. Tools that match nothing are dropped. */
+/**
+ * Rank `tools` for `query`: score descending, then non-deprecated before
+ * deprecated, non-destructive before destructive, then name. Tools that match
+ * nothing are dropped.
+ */
 export function searchTools(
   tools: readonly SearchableTool[],
   query: string,
   limit: number,
+  opts?: SearchToolsOptions,
 ): { hits: SearchHit[]; total: number } {
   const q = query.trim().toLowerCase();
-  const terms = [...new Set(words(q))];
+  const rawTerms = [...new Set(words(q))];
+  const filtered = rawTerms.filter((w) => !STOPWORDS.has(w));
+  const activeTerms = filtered.length > 0 ? filtered : rawTerms;
+  const { direct, synonyms } = expandTerms(activeTerms);
+  const isDeprecated = (t: SearchableTool): number => (t.tags.includes("deprecated") ? 1 : 0);
+  const isDestructive = (t: SearchableTool): number =>
+    t.annotations?.destructiveHint === true ? 1 : 0;
+
   const scored = tools
-    .map((t) => ({ t, score: scoreTool(t, q, terms) }))
+    .map((t) => ({ t, score: scoreTool(t, q, direct, synonyms, opts?.capabilityProviders) }))
     .filter((x) => x.score > 0)
-    .sort((a, b) => b.score - a.score || (a.t.name < b.t.name ? -1 : a.t.name > b.t.name ? 1 : 0));
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        isDeprecated(a.t) - isDeprecated(b.t) ||
+        isDestructive(a.t) - isDestructive(b.t) ||
+        (a.t.name < b.t.name ? -1 : a.t.name > b.t.name ? 1 : 0),
+    );
   return {
     total: scored.length,
     hits: scored.slice(0, limit).map(({ t, score }) => ({

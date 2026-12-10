@@ -45,8 +45,20 @@
 // requests made through a pack's fetch are refused app-wide.
 // A secret can only be stored under a name some pack or user mount declares;
 // values are never returned, logged or put into an error message.
-import type { Express, Response } from "express";
+import type { Express, Request, Response } from "express";
 import { z } from "zod";
+import {
+  CLIENT_IDS,
+  ClientConfigError,
+  type ClientEnv,
+  type ClientId,
+  ConfigParseError,
+  connectClient,
+  disconnectClient,
+  listClients,
+  restartHint,
+} from "../../clients/index.js";
+import { isLoopbackHost } from "../../lib/access-key.js";
 import {
   type CapabilityPreferences,
   PROVIDER_ID_RE,
@@ -62,21 +74,44 @@ import {
 import { type MountManager, MountOAuthError } from "../mounts/manager.js";
 import { SmartMountSettingsPatch, type SmartMounts } from "../mounts/smart.js";
 import { USER_MOUNT_PACK, UserMountsError } from "../mounts/user-mounts.js";
+import { createSafeFetch } from "../net/safe-fetch.js";
 import type { CapabilityProviderInfo } from "../pack-api.js";
 import { PackChangedError, type PackLoader, PackSettingsError } from "../packs/loader.js";
 import { SETTING_LIST_ITEM_MAX_CHARS, SETTING_LIST_MAX_ITEMS } from "../packs/manifest.js";
 import { PACK_ID_PATTERN, isDeniedSecretName } from "../packs/manifest.js";
+import { DEFAULT_PROFILE_ID, PROFILE_ID_PATTERN } from "../profiles.js";
 import type { LayeredSecretStore } from "../secrets/index.js";
 import { SECRET_NAME_PATTERN } from "../secrets/index.js";
 import { type ApiLogger, apiRouter, fail, mountApi, parse, route } from "./api-common.js";
 import type { OriginPolicy } from "./origin.js";
 import { MAX_SECRET_VALUE_LENGTH } from "./secret-setup.js";
 
+export interface AdminClientsDeps {
+  /** Optional override for whether the daemon is bound strictly to loopback. */
+  isLoopback?: boolean;
+  /** Daemon bind host; client connect/disconnect is disabled when non-loopback. */
+  bindHost?: string;
+  /** Base URL of this daemon (e.g. "http://127.0.0.1:7777"). */
+  baseUrl?: () => string;
+  /** Access key written into client configs when the daemon requires one. */
+  accessKey?: string;
+  /** Verify whether a profile id exists before connecting a client to `/p/<id>/mcp`. */
+  hasProfile?: (id: string) => boolean;
+  /** Client environment override (for tests). */
+  env?: ClientEnv;
+}
+
 export interface AdminApiDeps {
   origin: OriginPolicy;
   logger?: ApiLogger;
   /** $PLUGHIVE_HOME (capability preferences live there). */
   home: string;
+  /** Optional daemon bindHost (used to gate loopback-only /api/clients routes). */
+  bindHost?: string;
+  /** Optional explicit loopback flag (overrides bindHost check when set). */
+  isLoopback?: boolean;
+  /** Options for local 1-click MCP client connect/disconnect routes (/api/clients). */
+  clients?: AdminClientsDeps;
   loader: Pick<
     PackLoader,
     | "listPacks"
@@ -99,13 +134,16 @@ export interface AdminApiDeps {
     | "oauthSignOut"
   >;
   capabilities: { list(capability?: CapabilityName): Promise<CapabilityProviderInfo[]> };
-  secrets: Pick<LayeredSecretStore, "set" | "delete" | "has" | "source" | "backendKind">;
+  secrets: Pick<LayeredSecretStore, "set" | "delete" | "has" | "source" | "backendKind"> &
+    Partial<Pick<LayeredSecretStore, "get" | "getStored">>;
   /** Smart mount. Absent: no /api/mounts/smart routes. */
   smart?: Pick<SmartMounts, "report" | "park" | "setSettings" | "applyProfiles" | "undo">;
   /** Makes a loader message safe to return (secrets redacted, private paths hidden). */
   scrub?: (text: string) => string;
   /** Called after packs or mounts changed (the event stream looks again). */
   changed?: () => void;
+  /** Test seam for POST /api/secrets/:pack/:name/test network probes. */
+  probeFetch?: typeof fetch;
 }
 
 const HASH = z.string().min(1).max(200);
@@ -134,6 +172,230 @@ const SettingsBody = z
   })
   .strict();
 const SecretBody = z.object({ value: z.string().min(1).max(MAX_SECRET_VALUE_LENGTH) }).strict();
+const SecretTestBody = z
+  .object({ value: z.string().min(1).max(MAX_SECRET_VALUE_LENGTH).optional() })
+  .strict();
+const ClientActionBody = z
+  .object({
+    profile: z.string().regex(PROFILE_ID_PATTERN, "invalid profile id").optional(),
+  })
+  .strict()
+  .optional();
+
+interface KeyProbeSpec {
+  url: string;
+  headers: Record<string, string>;
+  /** Optional custom status interpreter (e.g. restricted-but-valid keys). */
+  interpret?(status: number, bodyText: string): SecretProbeResult | null;
+}
+
+export interface SecretProbeResult {
+  valid: boolean | null;
+  status: "ok" | "invalid" | "unverifiable" | "error";
+  message: string;
+}
+
+const SECRET_PROBE_TIMEOUT_MS = 8_000;
+const SECRET_PROBE_MAX_BYTES = 256 * 1024;
+
+function keyProbeFor(secretName: string, value: string): KeyProbeSpec | null {
+  switch (secretName.toUpperCase()) {
+    case "OPENROUTER_API_KEY":
+      return {
+        url: "https://openrouter.ai/api/v1/auth/key",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "OPENAI_API_KEY":
+      return {
+        url: "https://api.openai.com/v1/models",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "ANTHROPIC_API_KEY":
+      return {
+        url: "https://api.anthropic.com/v1/models",
+        headers: { "x-api-key": value, "anthropic-version": "2023-06-01" },
+      };
+    case "FAL_KEY":
+      return {
+        url: "https://api.fal.ai/v1/models?limit=1",
+        headers: { Authorization: `Key ${value}` },
+      };
+    case "REPLICATE_API_TOKEN":
+      return {
+        url: "https://api.replicate.com/v1/account",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "GEMINI_API_KEY":
+      return {
+        url: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1",
+        headers: { "x-goog-api-key": value },
+        interpret: (status) =>
+          status === 400
+            ? { valid: false, status: "invalid", message: "Google rejected this API key." }
+            : null,
+      };
+    case "ELEVENLABS_API_KEY":
+      return {
+        url: "https://api.elevenlabs.io/v1/user",
+        headers: { "xi-api-key": value },
+      };
+    case "MISTRAL_API_KEY":
+      return {
+        url: "https://api.mistral.ai/v1/models",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "DEEPL_API_KEY":
+      return {
+        url: value.endsWith(":fx")
+          ? "https://api-free.deepl.com/v2/usage"
+          : "https://api.deepl.com/v2/usage",
+        headers: { Authorization: `DeepL-Auth-Key ${value}` },
+      };
+    case "FIRECRAWL_API_KEY":
+      return {
+        url: "https://api.firecrawl.dev/v1/team/credit-usage",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "TAVILY_API_KEY":
+      return {
+        url: "https://api.tavily.com/usage",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "EXA_API_KEY":
+      return {
+        url: "https://api.exa.ai/websets/v0/websets?limit=1",
+        headers: { "x-api-key": value },
+      };
+    case "BRAVE_API_KEY":
+      return {
+        url: "https://api.search.brave.com/res/v1/web/search?q=test&count=1",
+        headers: { "X-Subscription-Token": value, Accept: "application/json" },
+      };
+    case "JINA_API_KEY":
+      return {
+        url: "https://api.jina.ai/v1/models",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "RESEND_API_KEY":
+      return {
+        url: "https://api.resend.com/domains",
+        headers: { Authorization: `Bearer ${value}` },
+        interpret: (status, body) =>
+          status === 401 && /restricted/i.test(body)
+            ? { valid: true, status: "ok", message: "Key verified (send-only Resend key)." }
+            : null,
+      };
+    case "GITHUB_MCP_PAT":
+      return {
+        url: "https://api.github.com/user",
+        headers: { Authorization: `Bearer ${value}`, "User-Agent": "plughive" },
+      };
+    case "APOLLO_API_KEY":
+      return {
+        url: "https://api.apollo.io/api/v1/auth/health",
+        headers: { "X-Api-Key": value },
+      };
+    case "DUB_API_KEY":
+      return {
+        url: "https://api.dub.co/links/count",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "CALCOM_API_KEY":
+      return {
+        url: "https://api.cal.com/v2/me",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    case "HF_TOKEN":
+      return {
+        url: "https://huggingface.co/api/whoami-v2",
+        headers: { Authorization: `Bearer ${value}` },
+      };
+    default:
+      return null;
+  }
+}
+
+async function runSecretProbe(
+  secretName: string,
+  value: string,
+  customFetch?: typeof fetch,
+): Promise<SecretProbeResult> {
+  const spec = keyProbeFor(secretName, value);
+  if (!spec) {
+    return {
+      valid: null,
+      status: "unverifiable",
+      message: `Automatic key verification is not available for ${secretName}.`,
+    };
+  }
+  const safe = customFetch
+    ? null
+    : createSafeFetch({
+        allowHosts: [new URL(spec.url).hostname],
+        allowedProtocols: ["https:"],
+        maxRedirects: 0,
+        maxResponseBytes: SECRET_PROBE_MAX_BYTES,
+        timeoutMs: SECRET_PROBE_TIMEOUT_MS,
+      });
+  const doFetch = customFetch ?? (safe as unknown as typeof fetch);
+  try {
+    const res = await doFetch(spec.url, {
+      method: "GET",
+      headers: spec.headers,
+      signal: AbortSignal.timeout(SECRET_PROBE_TIMEOUT_MS),
+    });
+    const text = spec.interpret ? (await res.text().catch(() => "")).slice(0, 1000) : "";
+    if (!spec.interpret) await res.body?.cancel().catch(() => {});
+    const custom = spec.interpret?.(res.status, text);
+    if (custom) return custom;
+    if (res.ok) {
+      return { valid: true, status: "ok", message: "Key verified with provider." };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return {
+        valid: false,
+        status: "invalid",
+        message: `Provider rejected this key (HTTP ${res.status}).`,
+      };
+    }
+    if (res.status === 429) {
+      return {
+        valid: true,
+        status: "ok",
+        message: "Key accepted (provider rate-limited the verification request).",
+      };
+    }
+    return {
+      valid: null,
+      status: "error",
+      message: `Provider returned HTTP ${res.status} during verification.`,
+    };
+  } catch {
+    return {
+      valid: null,
+      status: "error",
+      message: "Could not reach provider to verify key.",
+    };
+  } finally {
+    await safe?.close().catch(() => {});
+  }
+}
+
+function isClientId(value: string | undefined): value is ClientId {
+  return value !== undefined && (CLIENT_IDS as readonly string[]).includes(value);
+}
+
+type LoopbackReq = Pick<Request, "hostname" | "socket" | "protocol" | "get">;
+
+function isRequestLoopback(req: LoopbackReq, deps: AdminApiDeps): boolean {
+  if (deps.isLoopback !== undefined) return deps.isLoopback;
+  if (deps.clients?.isLoopback !== undefined) return deps.clients.isLoopback;
+  const configuredHost = deps.bindHost ?? deps.clients?.bindHost;
+  if (configuredHost !== undefined) return isLoopbackHost(configuredHost);
+  const rawAddr = req.socket?.remoteAddress ?? "";
+  const addr = rawAddr.startsWith("::ffff:") ? rawAddr.slice(7) : rawAddr;
+  return isLoopbackHost(req.hostname) && (addr === "" || isLoopbackHost(addr));
+}
 const PreferenceBody = z
   .object({ order: z.array(z.string().regex(PROVIDER_ID_RE)).max(32) })
   .strict();
@@ -391,7 +653,154 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
       res.json({ ok: true, pack: target.pack, name: target.name, present });
     }),
   );
+  secrets.post(
+    "/:pack/:name/test",
+    route(async (req, res) => {
+      const target = await secretTarget(req.params.pack, req.params.name);
+      if (!target) return unknownSecret(res);
+      // Not through parse(): a zod issue could quote the candidate key value.
+      const parsed = SecretTestBody.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        return fail(
+          res,
+          400,
+          "INVALID_REQUEST",
+          `the body must be {} or {"value": "<1 to ${MAX_SECRET_VALUE_LENGTH} characters>"}`,
+        );
+      }
+      let candidate = parsed.data.value ?? null;
+      if (candidate === null) {
+        try {
+          candidate = target.stored_only
+            ? ((await deps.secrets.getStored?.(target.name)) ?? null)
+            : ((await deps.secrets.get?.(target.name)) ?? null);
+        } catch {
+          candidate = null;
+        }
+      }
+      if (!candidate) {
+        res.json({
+          ok: true,
+          valid: false,
+          status: "invalid",
+          message: "No key value is set for this secret.",
+        });
+        return;
+      }
+      const probe = await runSecretProbe(target.name, candidate, deps.probeFetch);
+      const safeMessage = scrub(probe.message).split(candidate).join("[redacted]");
+      res.json({
+        ok: true,
+        valid: probe.valid,
+        status: probe.status,
+        message: safeMessage,
+      });
+    }),
+  );
   mountApi(app, "/api/secrets", secrets, deps.logger);
+
+  // ---- clients (loopback-only 1-click MCP client connect/disconnect) ------
+  const clientsRouter = apiRouter(deps.origin);
+  const mcpUrlFor = (req: LoopbackReq, profile: string): string => {
+    const rawBase =
+      deps.clients?.baseUrl?.() ??
+      `${req.protocol || "http"}://${req.get("host") || "127.0.0.1:7777"}`;
+    const base = rawBase.replace(/\/+$/, "");
+    return profile === DEFAULT_PROFILE_ID
+      ? `${base}/mcp`
+      : `${base}/p/${encodeURIComponent(profile)}/mcp`;
+  };
+  clientsRouter.get(
+    "/",
+    route((req, res) => {
+      if (!isRequestLoopback(req, deps)) {
+        res.json({ ok: true, available: false, clients: [] });
+        return;
+      }
+      res.json({ ok: true, available: true, clients: listClients(deps.clients?.env) });
+    }),
+  );
+  clientsRouter.post(
+    "/:id/connect",
+    route((req, res) => {
+      if (!isRequestLoopback(req, deps)) {
+        return fail(
+          res,
+          403,
+          "LOCAL_ONLY",
+          "connecting local MCP clients is only available when the daemon binds to localhost",
+        );
+      }
+      const id = req.params.id;
+      if (!isClientId(id)) {
+        return fail(res, 404, "UNKNOWN_CLIENT", "unsupported MCP client id");
+      }
+      const parsed = parse(ClientActionBody, req.body ?? {}, res);
+      if (parsed === undefined && req.body !== undefined) return;
+      const profile = parsed?.profile ?? DEFAULT_PROFILE_ID;
+      if (deps.clients?.hasProfile && !deps.clients.hasProfile(profile)) {
+        return fail(res, 404, "UNKNOWN_PROFILE", "no such exposure profile");
+      }
+      try {
+        const result = connectClient(id, {
+          ...deps.clients?.env,
+          url: mcpUrlFor(req, profile),
+          ...(deps.clients?.accessKey ? { accessKey: deps.clients.accessKey } : {}),
+        });
+        deps.logger?.info({ client: id, profile, changed: result.changed }, "client connected");
+        res.json({
+          ok: true,
+          client: id,
+          profile,
+          changed: result.changed,
+          path: result.path,
+          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+          restartHint: restartHint(id),
+        });
+      } catch (e) {
+        if (e instanceof ConfigParseError || e instanceof ClientConfigError) {
+          return fail(res, 409, "CLIENT_CONFIG_ERROR", scrub(e.message));
+        }
+        throw e;
+      }
+    }),
+  );
+  clientsRouter.post(
+    "/:id/disconnect",
+    route((req, res) => {
+      if (!isRequestLoopback(req, deps)) {
+        return fail(
+          res,
+          403,
+          "LOCAL_ONLY",
+          "disconnecting local MCP clients is only available when the daemon binds to localhost",
+        );
+      }
+      const id = req.params.id;
+      if (!isClientId(id)) {
+        return fail(res, 404, "UNKNOWN_CLIENT", "unsupported MCP client id");
+      }
+      if (parse(EmptyBody, req.body, res) === undefined && req.body !== undefined) return;
+      try {
+        const result = disconnectClient(id, { ...deps.clients?.env });
+        deps.logger?.info({ client: id, changed: result.changed }, "client disconnected");
+        res.json({
+          ok: true,
+          client: id,
+          changed: result.changed,
+          path: result.path,
+          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
+          restartHint: restartHint(id),
+        });
+      } catch (e) {
+        if (e instanceof ConfigParseError || e instanceof ClientConfigError) {
+          return fail(res, 409, "CLIENT_CONFIG_ERROR", scrub(e.message));
+        }
+        throw e;
+      }
+    }),
+  );
+  mountApi(app, "/api/clients", clientsRouter, deps.logger);
 
   // ---- capabilities -------------------------------------------------------
   const capabilityView = async (prefs: CapabilityPreferences) => {
@@ -613,12 +1022,13 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
       }),
     );
   }
-  // OAuth sign-in. The tokens never leave the daemon: these routes hand out
-  // the vendor's authorization URL and a signed-in flag, nothing more.
+  // OAuth sign-in (pack catalog mounts and user-added HTTP OAuth mounts).
+  // The tokens never leave the daemon: these routes hand out the vendor's
+  // authorization URL and a signed-in flag, nothing more.
   const oauthId = (req: { params: Record<string, string | undefined> }): string | null => {
     const { owner, id } = req.params;
     if (!owner || !id || !MOUNT_PART.test(owner) || !MOUNT_PART.test(id)) return null;
-    return owner === USER_MOUNT_PACK ? null : `${owner}/${id}`;
+    return `${owner}/${id}`;
   };
   mountsRouter.post(
     "/:owner/:id/oauth/start",

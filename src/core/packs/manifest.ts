@@ -3,6 +3,9 @@
 // Strict schema for a pack's `pack.json`. Unknown keys are errors (a typo in a
 // permission name must not silently grant or drop anything). Every message is
 // written for the pack author: it names the field and says what is expected.
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { isLoopbackHost } from "../../lib/access-key.js";
 import { SECRET_NAME_PATTERN } from "../secrets/index.js";
@@ -105,22 +108,87 @@ const DENIED_SECRET_PREFIXES = [
 ];
 
 /**
- * Keys of the model providers the user's other tools use. A bundled pack may
- * declare one; a user pack may not (it would ask for "the key you already
- * have" under its own label).
+ * Baseline well-known provider credentials that only a bundled pack may
+ * declare (never a user pack or agent-proposed mount). Supplemented
+ * dynamically below with every secret declared by any bundled pack manifest
+ * under `packs/<id>/pack.json` so user packs/mounts cannot squat bundled secrets.
  */
-const BUNDLED_ONLY_SECRET_NAMES: ReadonlySet<string> = new Set([
+const STATIC_BUNDLED_ONLY_SECRET_NAMES: readonly string[] = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
   "OPENAI_API_KEY",
   "OPENAI_ORG_ID",
   "OPENAI_ADMIN_KEY",
-]);
+];
+
+let cachedBundledSecretNames: ReadonlySet<string> | null = null;
+
+function collectBundledPackSecretNames(): ReadonlySet<string> {
+  if (cachedBundledSecretNames) return cachedBundledSecretNames;
+  const names = new Set<string>(STATIC_BUNDLED_ONLY_SECRET_NAMES);
+  const packsDir = resolve(dirname(fileURLToPath(import.meta.url)), "../../../packs");
+  if (existsSync(packsDir)) {
+    try {
+      for (const entry of readdirSync(packsDir, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name.startsWith("_")) {
+          continue;
+        }
+        const manifestPath = join(packsDir, entry.name, "pack.json");
+        if (!existsSync(manifestPath)) continue;
+        try {
+          const parsed = JSON.parse(readFileSync(manifestPath, "utf8")) as {
+            secrets?: Array<{ name?: unknown }>;
+            mounts?: Array<{
+              url?: unknown;
+              headers?: Record<string, unknown>;
+              env?: Record<string, unknown>;
+              args?: unknown[];
+            }>;
+          };
+          if (Array.isArray(parsed.secrets)) {
+            for (const s of parsed.secrets) {
+              if (typeof s?.name === "string" && s.name.length > 0) {
+                names.add(s.name.toUpperCase());
+              }
+            }
+          }
+          if (Array.isArray(parsed.mounts)) {
+            for (const m of parsed.mounts) {
+              const strings: string[] = [];
+              if (typeof m?.url === "string") strings.push(m.url);
+              if (m?.headers && typeof m.headers === "object") {
+                for (const v of Object.values(m.headers))
+                  if (typeof v === "string") strings.push(v);
+              }
+              if (m?.env && typeof m.env === "object") {
+                for (const v of Object.values(m.env)) if (typeof v === "string") strings.push(v);
+              }
+              if (Array.isArray(m?.args)) {
+                for (const v of m.args) if (typeof v === "string") strings.push(v);
+              }
+              for (const s of strings) {
+                for (const match of s.matchAll(SECRET_REF_PATTERN)) {
+                  if (match[1]) names.add(match[1].toUpperCase());
+                }
+              }
+            }
+          }
+        } catch {
+          // Malformed manifest is reported by PackLoader; skip here.
+        }
+      }
+    } catch {
+      // Unreadable directory: fall back to static list.
+    }
+  }
+  cachedBundledSecretNames = names;
+  return names;
+}
 
 /** True when only a pack shipped with plughive may declare `name`. */
 export function isBundledOnlySecretName(name: unknown): boolean {
-  return typeof name === "string" && BUNDLED_ONLY_SECRET_NAMES.has(name.toUpperCase());
+  return typeof name === "string" && collectBundledPackSecretNames().has(name.toUpperCase());
 }
 
 /** May a pack of this source read a secret of this name at all? */

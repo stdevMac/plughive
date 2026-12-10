@@ -11,6 +11,7 @@
 //                                                       (state "removed")
 //   event: approval data: {id, status, tool, pending}   a spend approval was requested or
 //                                                       decided (`pending`: open requests now)
+//   event: agent   data: {names, count}                 a connected MCP agent appeared or updated
 //   : ping                                              a comment every 20 s keeps proxies open
 //
 // The stream carries changes from the moment it opens: read /api/jobs and
@@ -20,7 +21,8 @@
 import type { EventEmitter } from "node:events";
 import type { Express, Response } from "express";
 import type { JobStatus } from "../../types.js";
-import type { PackStatus } from "../packs/loader.js";
+import type { SeenAgent } from "../mcp/agents.js";
+import type { PackStatus, PackSummary } from "../packs/loader.js";
 import { type JobRow, jobView } from "../tools/builtin/index.js";
 import { type ApiLogger, fail } from "./api-common.js";
 
@@ -33,11 +35,19 @@ const WATCHED_JOBS = 200;
 export interface EventsApiDeps {
   logger?: ApiLogger;
   jobs: { list(opts: { status?: JobStatus; limit?: number; offset?: number }): JobRow[] };
-  packs?: { listPacks(): Promise<PackStatus[]> };
+  packs?: {
+    packSummaries?(): PackSummary[];
+    listPacks?(): Promise<PackStatus[]>;
+  };
   /** Spend approvals: each change is sent as an "approval" event. */
   approvals?: {
     events: EventEmitter;
     pendingCount(): number;
+  };
+  /** Recent MCP agents: each new/updated client is pushed as an "agent" event. */
+  agents?: {
+    list(): SeenAgent[];
+    onChange(listener: (agents: SeenAgent[]) => void): () => void;
   };
   /** Applied to job results: signs the artifact links inside them. */
   decorate?(value: unknown): unknown;
@@ -87,15 +97,33 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
   let again = false;
   let closed = false;
 
+  const stopTimers = () => {
+    if (pollTimer) clearInterval(pollTimer);
+    if (pingTimer) clearInterval(pingTimer);
+    pollTimer = null;
+    pingTimer = null;
+  };
+
+  const writeFrame = (res: Response, frame: string) => {
+    if (res.destroyed || res.writableEnded) {
+      clients.delete(res);
+      if (clients.size === 0) stopTimers();
+      return;
+    }
+    // A reader that stopped reading is dropped, not buffered for.
+    if (res.writableLength > 1024 * 1024) {
+      clients.delete(res);
+      res.destroy();
+      if (clients.size === 0) stopTimers();
+      return;
+    }
+    res.write(frame);
+  };
+
   const send = (event: string, data: unknown) => {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const res of clients) {
-      // A reader that stopped reading is dropped, not buffered for.
-      if (res.writableLength > 1024 * 1024) {
-        res.destroy();
-        continue;
-      }
-      res.write(frame);
+    for (const res of [...clients]) {
+      writeFrame(res, frame);
     }
   };
 
@@ -119,11 +147,15 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
       jobSeen = nextJobs;
       if (deps.packs) {
         const nextPacks = new Map<string, string>();
-        for (const pack of await deps.packs.listPacks()) {
-          const event = packEvent(pack);
+        const summaries: PackEvent[] = deps.packs.packSummaries
+          ? deps.packs.packSummaries()
+          : deps.packs.listPacks
+            ? (await deps.packs.listPacks()).map(packEvent)
+            : [];
+        for (const event of summaries) {
           const key = JSON.stringify(event);
-          nextPacks.set(pack.id, key);
-          if (emit && packSeen.get(pack.id) !== key) send("pack", event);
+          nextPacks.set(event.id, key);
+          if (emit && packSeen.get(event.id) !== key) send("pack", event);
         }
         if (emit) {
           for (const id of packSeen.keys()) {
@@ -152,24 +184,17 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
     }
   };
 
-  const stopTimers = () => {
-    if (pollTimer) clearInterval(pollTimer);
-    if (pingTimer) clearInterval(pingTimer);
-    pollTimer = null;
-    pingTimer = null;
-  };
-
   const startTimers = () => {
     if (pollTimer) return;
     pollTimer = setInterval(() => void poll(true), intervalMs);
     pingTimer = setInterval(() => {
-      for (const res of clients) res.write(": ping\n\n");
+      for (const res of [...clients]) writeFrame(res, ": ping\n\n");
     }, pingMs);
     pollTimer.unref();
     pingTimer.unref();
   };
 
-  app.get("/api/events", (req, res) => {
+  app.get("/api/events", (_req, res) => {
     if (closed) {
       fail(res, 503, "SHUTTING_DOWN", "the daemon is shutting down");
       return;
@@ -190,9 +215,9 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
       "X-Content-Type-Options": "nosniff",
     });
     res.flushHeaders();
-    res.write(`event: hello\ndata: ${JSON.stringify({ interval_ms: intervalMs })}\n\n`);
+    writeFrame(res, `event: hello\ndata: ${JSON.stringify({ interval_ms: intervalMs })}\n\n`);
     startTimers();
-    req.on("close", () => {
+    res.on("close", () => {
       clients.delete(res);
       if (clients.size === 0) stopTimers();
     });
@@ -213,6 +238,14 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
   };
   deps.approvals?.events.on("change", onApproval);
 
+  // Connected MCP clients are pushed immediately when RecentAgents notes a change.
+  const onAgents = (agents: SeenAgent[]) => {
+    if (clients.size === 0 || closed) return;
+    const names = [...new Set(agents.map((a) => a.name))];
+    send("agent", { names, count: agents.length });
+  };
+  const offAgents = deps.agents?.onChange(onAgents);
+
   return {
     poke: () => {
       if (clients.size > 0 && !closed) void poll(true);
@@ -220,6 +253,7 @@ export function mountEventsApi(app: Express, deps: EventsApiDeps): EventStreams 
     close: () => {
       closed = true;
       deps.approvals?.events.off("change", onApproval);
+      offAgents?.();
       stopTimers();
       for (const res of clients) res.end();
       clients.clear();

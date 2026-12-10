@@ -61,11 +61,16 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+      - run: pnpm typecheck:tests
+      - run: pnpm lint
       - run: pnpm test
       - run: pnpm test:web
       - run: pnpm build
       - run: pnpm smoke:ci
       - run: pnpm check:pack
+      - run: pnpm docs:packs --check
+      - run: pnpm run licenses
+      - run: pnpm audit --prod --audit-level high
 
   npm:
     needs: verify

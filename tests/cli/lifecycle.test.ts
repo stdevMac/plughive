@@ -8,6 +8,7 @@ import { runCli } from "../../src/cli.js";
 import type { CliIo } from "../../src/cli/args.js";
 import {
   type LifecycleDeps,
+  isNpxInvocation,
   runLogs,
   runRestart,
   runStop,
@@ -199,6 +200,80 @@ describe("plughive up / init", () => {
     const io = capture({ PLUGHIVE_HOME: home });
     expect(await runCli(["up", "--host", "0.0.0.0"], io)).toBe(1);
     expect(io.stderr.join("\n")).toMatch(/PLUGHIVE_ACCESS_KEY/);
+  });
+
+  it("prints npx hints, starter prompt, and auto-start tip when invoked via npx", async () => {
+    expect(isNpxInvocation({ npm_command: "exec" }, "/opt/plughive/dist/src/cli.js")).toBe(true);
+    expect(
+      isNpxInvocation({}, "/Users/a/.npm/_npx/1234/node_modules/plughive/dist/src/cli.js"),
+    ).toBe(true);
+    expect(
+      isNpxInvocation(
+        {},
+        "/opt/homebrew/lib/node_modules/plughive/dist/src/cli.js",
+        "/opt/bin/plughive",
+      ),
+    ).toBe(false);
+
+    const deps: LifecycleDeps = {
+      clientEnv: clientEnv(),
+      checkUp: async () => false,
+      inspectSvc: () => fakeService({ installed: false, canInstall: false, transientPath: true }),
+      spawnDetached: async () => ({ pid: 12345, logPath: join(home, "logs", "daemon.log") }),
+      openBrowser: async () => true,
+    };
+    const io = capture({
+      PLUGHIVE_HOME: home,
+      PLUGHIVE_PORT: "7795",
+      PLUGHIVE_NO_DOTENV: "1",
+      npm_command: "exec",
+    });
+    expect(await runUp(["--yes", "--no-connect"], io, { deps })).toBe(0);
+    const out = io.stdout.join("\n");
+    expect(out).toContain("npx plughive status");
+    expect(out).toContain("npm i -g plughive");
+    expect(out).toContain("Try asking:");
+  });
+
+  it("does not print 'Installed' in init when service installation falls back to detached PID", async () => {
+    let checks = 0;
+    const deps: LifecycleDeps = {
+      clientEnv: clientEnv(),
+      // First checkUp says daemon is already running; when stopDaemonForEnv
+      // probes next, pretend it stopped cleanly so init proceeds to installSvc.
+      checkUp: async () => checks++ === 0,
+      inspectSvc: () => fakeService({ installed: false, canInstall: true }),
+      installSvc: async () => {
+        throw new Error("launchctl denied");
+      },
+      spawnDetached: async () => ({ pid: 77777, logPath: join(home, "logs", "daemon.log") }),
+      openBrowser: async () => true,
+    };
+    const io = capture({ PLUGHIVE_HOME: home, PLUGHIVE_PORT: "7796", PLUGHIVE_NO_DOTENV: "1" });
+    expect(await runUp(["--yes", "--no-connect"], io, { init: true, deps })).toBe(0);
+    const out = io.stdout.join("\n");
+    expect(out).not.toContain("Installed background PID");
+    expect(out).toContain("Running in the background (background PID 77777)");
+  });
+
+  it("warns and skips connecting clients instead of dropping accessKey over non-loopback http://", async () => {
+    mkdirSync(join(clientHome, ".cursor"), { recursive: true });
+    writeFileSync(join(clientHome, ".cursor", "mcp.json"), "{}");
+    const deps: LifecycleDeps = {
+      clientEnv: clientEnv(),
+      checkUp: async () => true,
+      openBrowser: async () => true,
+    };
+    const io = capture({
+      PLUGHIVE_HOME: home,
+      PLUGHIVE_PORT: "7797",
+      PLUGHIVE_PUBLIC_URL: "http://203.0.113.10:7797",
+      PLUGHIVE_ACCESS_KEY: "0123456789abcdef0123456789abcdef",
+      PLUGHIVE_NO_DOTENV: "1",
+    });
+    expect(await runUp(["--yes", "--no-open"], io, { deps })).toBe(0);
+    expect(io.stderr.join("\n")).toMatch(/Skipped connecting clients.*plain HTTP/);
+    expect(readFileSync(join(clientHome, ".cursor", "mcp.json"), "utf8")).toBe("{}");
   });
 });
 

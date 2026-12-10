@@ -18,6 +18,7 @@ const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 /** Top-level entries the package may contain (npm always adds package.json). */
 export const ALLOWED_TOP = new Set([
   "dist",
+  "plugin",
   "package.json",
   "README.md",
   "LICENSE",

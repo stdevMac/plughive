@@ -81,10 +81,10 @@ Commands:
       --telegram          send the result to Telegram (--telegram-chat ID for another chat)
       --disabled          create it switched off
       k=v | k:=json ...   the workflow's arguments (or --args JSON|@file|-)
-  update <id>             change a trigger: --name, --cron, --tz, --catch-up/--no-catch-up,
-                          --use-body/--no-use-body, --callback-url, --telegram,
-                          --no-callback, --args, k=v ... (k=v and --args are merged
-                          into the stored arguments)
+  update <id>             change a trigger: --name, --cron, --tz, --profile,
+                          --catch-up/--no-catch-up, --use-body/--no-use-body,
+                          --callback-url, --telegram, --no-callback, --args,
+                          k=v ... (k=v and --args are merged into stored args)
       --replace-args      replace the stored arguments instead of merging
   enable <id>             switch it on
   disable <id>            switch it off
@@ -320,6 +320,7 @@ export async function runTriggers(argv: string[], io: CliIo): Promise<number> {
             name: { type: "string" },
             cron: { type: "string" },
             tz: { type: "string" },
+            profile: { type: "string" },
             "catch-up": { type: "boolean" },
             "no-catch-up": { type: "boolean" },
             "use-body": { type: "boolean" },
@@ -331,23 +332,34 @@ export async function runTriggers(argv: string[], io: CliIo): Promise<number> {
           { min: 1, max: 1000, usage: "<id> [options] [k=v ...]" },
         );
         const [id = "", ...pairs] = positionals;
+        if (values["catch-up"] && values["no-catch-up"]) {
+          throw new CliError("give --catch-up or --no-catch-up, not both", EXIT_USAGE);
+        }
+        if (values["use-body"] && values["no-use-body"]) {
+          throw new CliError("give --use-body or --no-use-body, not both", EXIT_USAGE);
+        }
         const callback = callbackOf(values);
         if (callback && values["no-callback"])
           throw new CliError("give a callback or --no-callback, not both", EXIT_USAGE);
         // k=v and --args change the stored arguments; --replace-args starts
-        // from nothing instead.
-        let a = argsOf(values, pairs);
-        if (a && !values["replace-args"]) {
-          const { trigger } = await getTrigger(ctx, id);
-          a = parseAssignments(
-            pairs,
-            values.args
-              ? { ...trigger.args, ...readJsonObject(values.args, "--args") }
-              : trigger.args,
-          );
+        // from nothing instead. Read --args once so `--args -` (stdin) is never
+        // consumed twice.
+        const parsedArgs = values.args ? readJsonObject(values.args, "--args") : undefined;
+        let a: Record<string, unknown> | undefined;
+        if (parsedArgs !== undefined || pairs.length > 0) {
+          if (values["replace-args"]) {
+            a = parseAssignments(pairs, parsedArgs ?? {});
+          } else {
+            const { trigger } = await getTrigger(ctx, id);
+            a = parseAssignments(
+              pairs,
+              parsedArgs ? { ...trigger.args, ...parsedArgs } : trigger.args,
+            );
+          }
         }
         const body: Record<string, unknown> = {
           ...(values.name ? { name: values.name } : {}),
+          ...(values.profile !== undefined ? { profile: values.profile || null } : {}),
           ...(a ? { args: a } : {}),
           ...(values.cron ? { schedule: values.cron } : {}),
           ...(values.tz ? { timezone: values.tz } : {}),

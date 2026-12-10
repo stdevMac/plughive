@@ -51,9 +51,11 @@ To report a problem, see [SECURITY.md](../SECURITY.md).
   fragment is not sent to the server or kept in server logs. The page posts it
   to `POST /api/session` and gets a session cookie.
 - The cookie is `HttpOnly`, `SameSite=Strict`, `Path=/api` (and `Secure` over
-  https). Sessions live in memory for 30 days after last use, at most 64 at a
-  time. After ten wrong tokens within a minute, sign-in answers `429` until the
-oldest of them is a minute old.
+  https). Sessions last 30 days after last use (at most 64 at a time), are
+  persisted as SHA-256 hashes (never raw cookies) in `<home>/sessions.json`
+  with mode 0600 and `O_NOFOLLOW`, pruned on load, and cleared on sign-out.
+  After ten wrong tokens within a minute, sign-in answers `429` until the
+  oldest of them is a minute old.
 - A request that changes something must have the daemon's own `Origin`, or no
   `Origin` and `X-PlugHive-CSRF: 1`. An origin from
   `PLUGHIVE_ALLOWED_ORIGINS` that is not the daemon's own needs the header
@@ -71,12 +73,20 @@ oldest of them is a minute old.
 - The dashboard asks before it runs a trigger, rotates a trigger secret,
   approves a request whose cost is unknown or whose summary was cut, or runs
   a destructive or sending tool from the Playground.
+- One-click client connection endpoints (`/api/clients` and
+  `/api/clients/:id/connect|disconnect`) are available only when the daemon is
+  bound to a loopback host, require the admin session/token plus `Origin` and
+  CSRF checks, accept only allowlisted client IDs, and never accept arbitrary
+  file paths or shell commands.
 
 ## Provider keys
 
-- On macOS keys go to the Keychain. Elsewhere they go to
-  `<home>/secrets.json` with mode 0600, encrypted with AES-256-GCM when
-  `PLUGHIVE_SECRETS_PASSPHRASE` is set and plain JSON otherwise.
+- On macOS keys go to the Keychain (`keychain`). On Windows and desktop Linux
+  they default to the OS keyring (`keyring`: Windows Credential Manager or
+  D-Bus Secret Service; Linux persists its choice in `<home>/secrets-backend`).
+  On headless Linux and in Docker they go to `<home>/secrets.json` with mode
+  0600, encrypted with AES-256-GCM when `PLUGHIVE_SECRETS_PASSPHRASE` is set
+  and plain JSON otherwise.
 - The API never returns a key value. Keys are write-only from the dashboard.
 - A pack reads only keys it declares and you granted. Packs you add and
   mounted servers never read the environment.
@@ -469,10 +479,14 @@ tools you call, mounts you enable and the dashboard loading its own files.
   always works.
 - The redactor matches the exact key in common encodings. It does not catch
   fragments, HTML-entity or double-encoded forms, or other transformations.
-- Without `PLUGHIVE_SECRETS_PASSPHRASE`, the file store (the default on Linux
-  and in Docker) is plain JSON protected by its file mode only. The dashboard
-  shows a warning when that is the case.
-- Sessions are in memory; a restart signs every browser out.
+- Without `PLUGHIVE_SECRETS_PASSPHRASE`, the file store (the default on
+  headless Linux and in Docker) is plain JSON protected by its file mode only.
+  The dashboard shows a warning when that is the case, and non-loopback binds
+  refuse to start with an unencrypted file store unless
+  `PLUGHIVE_ALLOW_PLAIN_SECRETS=1` is set.
+- Browser sessions are stored as SHA-256 hashes in `<home>/sessions.json`
+  (mode 0600) so restarts preserve local dashboard sessions; signing out
+  revokes the session immediately.
 - The Mac app is ad-hoc signed and not notarized.
 - Provider integrations are tested against mocks only.
 - x402 compares amounts with ordinary BigInt arithmetic, not in constant

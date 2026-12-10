@@ -1,7 +1,7 @@
 // scripts/smoke.ts runs against a fake daemon here. Its generate_image call is a
 // paid provider call, so it must only happen with an explicit --paid flag (L13).
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -25,27 +25,42 @@ afterEach(async () => {
 });
 
 /** A daemon stand-in that answers the smoke script and records every tool call. */
-async function fakeDaemon(): Promise<{ url: string; calls: string[] }> {
+async function fakeDaemon(): Promise<{
+  url: string;
+  calls: string[];
+  authHeaders: string[];
+  protocolVersions: string[];
+}> {
   const calls: string[] = [];
+  const authHeaders: string[] = [];
+  const protocolVersions: string[] = [];
   server = createServer((req, res) => {
     if (req.url === "/health") {
       res.setHeader("content-type", "application/json");
       res.end(JSON.stringify({ ok: true }));
       return;
     }
+    if (req.headers.authorization) authHeaders.push(String(req.headers.authorization));
     let body = "";
     req.on("data", (c) => {
       body += c;
     });
     req.on("end", () => {
-      const msg = JSON.parse(body) as { id?: number; method: string; params?: { name?: string } };
+      const msg = JSON.parse(body) as {
+        id?: number;
+        method: string;
+        params?: { name?: string; protocolVersion?: string };
+      };
       if (msg.id === undefined) {
         res.statusCode = 202;
         res.end();
         return;
       }
       let result: unknown = {};
-      if (msg.method === "initialize") result = { serverInfo: { name: "fake" } };
+      if (msg.method === "initialize") {
+        if (msg.params?.protocolVersion) protocolVersions.push(msg.params.protocolVersion);
+        result = { serverInfo: { name: "fake" } };
+      }
       if (msg.method === "tools/list") result = { tools: [{ name: "list_artifacts" }] };
       if (msg.method === "tools/call") {
         const name = msg.params?.name ?? "";
@@ -68,17 +83,23 @@ async function fakeDaemon(): Promise<{ url: string; calls: string[] }> {
   });
   await new Promise<void>((r) => server?.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
-  return { url: `http://127.0.0.1:${port}`, calls };
+  return { url: `http://127.0.0.1:${port}`, calls, authHeaders, protocolVersions };
 }
 
-function runSmoke(url: string, args: string[]): Promise<{ code: number | null; out: string }> {
-  // An empty working directory, so dotenv finds no .env to load.
+function runSmoke(
+  url: string,
+  args: string[],
+  extraEnv: Record<string, string> = {},
+  dotenvContent?: string,
+): Promise<{ code: number | null; out: string }> {
+  // An empty working directory, so dotenv finds no .env to load unless provided.
   const dir = mkdtempSync(join(tmpdir(), "plughive-smoke-"));
   cwd = dir;
+  if (dotenvContent) writeFileSync(join(dir, ".env"), dotenvContent);
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [tsxCli, script, ...args], {
       cwd: dir,
-      env: { ...process.env, PLUGHIVE_URL: url },
+      env: { ...process.env, PLUGHIVE_URL: url, ...extraEnv },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let out = "";
@@ -107,5 +128,19 @@ describe("scripts/smoke.ts", () => {
     const r = await runSmoke(d.url, ["--paid"]);
     expect(r.code, r.out).toBe(0);
     expect(d.calls).toEqual(["generate_image", "list_artifacts"]);
+  }, 30_000);
+
+  it("sends PLUGHIVE_ACCESS_KEY, uses protocolVersion 2025-06-18, and honors PLUGHIVE_NO_DOTENV", async () => {
+    const d = await fakeDaemon();
+    const r = await runSmoke(
+      d.url,
+      [],
+      { PLUGHIVE_NO_DOTENV: "1", PLUGHIVE_ACCESS_KEY: "real-env-key" },
+      "PLUGHIVE_ACCESS_KEY=dotenv-should-not-load\n",
+    );
+    expect(r.code, r.out).toBe(0);
+    expect(d.protocolVersions).toEqual(["2025-06-18"]);
+    expect(d.authHeaders.length).toBeGreaterThan(0);
+    expect(d.authHeaders.every((h) => h === "Bearer real-env-key")).toBe(true);
   }, 30_000);
 });

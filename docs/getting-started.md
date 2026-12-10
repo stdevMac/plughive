@@ -26,7 +26,16 @@ after `pnpm build`, or `pnpm dev` to run the daemon from source.
 npx plughive
 ```
 
-Running `plughive` (or `plughive up`) with no subcommand walks through first-run setup: it offers to connect installed MCP clients on your computer, starts the daemon in the background (with optional start-at-login), opens the signed-in dashboard in your browser, and returns your terminal right away. If the daemon is already running, it opens the dashboard immediately.
+Running `plughive` (or `plughive up`) with no subcommand walks through first-run setup: it offers to connect installed MCP clients on your computer, starts the daemon in the background, opens the signed-in dashboard in your browser, and returns your terminal right away. If the daemon is already running, it opens the dashboard immediately.
+
+For daily CLI use, automatic start-at-login (`plughive service install`), and the built-in Claude Desktop bridge, install globally:
+
+```sh
+npm i -g plughive
+plughive
+```
+
+(When running via `npx plughive`, auto-start at login is skipped because the `npx` cache path is temporary; prefix follow-up commands with `npx plughive ...` or install globally.)
 
 Useful options for `plughive` / `plughive up`:
 
@@ -94,15 +103,20 @@ browser, `plughive dashboard --print` prints the link. The link carries the
 admin token after `#token=`: treat it like a password.
 
 Under **Packs & keys**, pick a pack and choose **Set key**. On macOS the key
-goes to the Keychain; elsewhere to `secrets.json` in the home folder (mode
-0600). The pack's tools work at once; no restart.
+goes to the Keychain; on Windows and desktop Linux to the OS keyring
+(Credential Manager / Secret Service); on headless Linux and Docker to
+`secrets.json` in the home folder (mode 0600, encrypted when
+`PLUGHIVE_SECRETS_PASSPHRASE` is set). The pack's tools work at once; no restart.
 
 Which key gives which tools: [packs.md](packs.md).
 
 ## 5. Connect your agent
 
-The README has snippets for Cursor, Claude Code, Codex, Hermes and Claude
-Desktop: [Connect a client](../README.md#connect-a-client).
+Run `plughive clients` to see detected clients and `plughive connect <client>`
+to connect any of the 11 supported clients (`claude-desktop`, `claude-code`,
+`cursor`, `codex`, `hermes`, `vscode`, `windsurf`, `zed`, `opencode`,
+`gemini-cli`, `antigravity`). Snippets and options are in
+[Connect a client](../README.md#connect-a-client).
 
 Once connected, a client sees 11 tools by default: `search_tools`,
 `describe_tool`, `execute_tool`, six pinned tools (`generate_image`,
@@ -126,6 +140,7 @@ Everything is under the home folder, `~/.plughive` by default:
 | Path | What |
 | --- | --- |
 | `admin-token` | The dashboard token (mode 0600). |
+| `secrets-backend` | Records the chosen secrets backend (`keyring` or `file`) on Linux. |
 | `secrets.json` | Saved keys when the file store is used (mode 0600). |
 | `artifacts/`, `library.db` | The artifact library. |
 | `jobs.db`, `usage.db` | Jobs and the usage ledger. |

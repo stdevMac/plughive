@@ -29,6 +29,7 @@ Options:
   --host H          address to bind (PLUGHIVE_BIND_HOST, default 127.0.0.1).
                     A non-loopback address needs PLUGHIVE_ACCESS_KEY.
   --home DIR        data directory (PLUGHIVE_HOME, default ~/.plughive)
+  --secrets KIND    secrets backend (PLUGHIVE_SECRETS: keychain, keyring, file, memory)
   -d, --background  start the daemon detached in the background and return
   --open            open the dashboard in the browser once the daemon listens
   -h, --help        show this help
@@ -47,6 +48,7 @@ export function applyStartFlags(
     port: { type: "string" },
     host: { type: "string" },
     home: { type: "string" },
+    secrets: { type: "string" },
     background: { type: "boolean", short: "d" },
     open: { type: "boolean" },
     help: { type: "boolean", short: "h" },
@@ -64,6 +66,10 @@ export function applyStartFlags(
     // flag always decides.
     env.PLUGHIVE_HOME = home;
     env.PLUGHIVE_ROOT = home;
+  }
+  if (values.secrets !== undefined) {
+    if (!values.secrets.trim()) throw new CliError("--secrets must not be empty", 2);
+    env.PLUGHIVE_SECRETS = values.secrets.trim();
   }
   // Refuse an unsafe bind before anything boots.
   try {
@@ -111,9 +117,14 @@ export async function runStart(argv: string[], io: CliIo): Promise<number | null
     daemon = await startDaemon({ banner: true });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    if (msg.includes("EADDRINUSE") && (await daemonUp(target.localUrl))) {
+    if (msg.includes("EADDRINUSE")) {
+      if (await daemonUp(target.localUrl)) {
+        throw new CliError(
+          `plughive is already running on ${target.baseUrl}. Run "plughive status" or "plughive dashboard" to open it, or "plughive restart" to restart it.`,
+        );
+      }
       throw new CliError(
-        `plughive is already running on ${target.baseUrl}. Run "plughive dashboard" to open it, or "plughive restart" to restart it.`,
+        `port ${target.config.port} on ${target.config.bindHost} is already in use by another program. Pass "--port <N>" (or set PLUGHIVE_PORT) to use another port, or run "plughive status" / "plughive dashboard" to check an existing daemon.`,
       );
     }
     throw new CliError(msg);

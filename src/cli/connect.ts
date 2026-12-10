@@ -26,7 +26,7 @@ import {
 import { daemonTarget, isThisMachine } from "./api.js";
 import { CliError, type CliIo, EXIT_FAIL, EXIT_OK, EXIT_USAGE, parse } from "./args.js";
 
-export const CONNECT_HELP = `Usage: plughive clients
+export const CONNECT_HELP = `Usage: plughive clients [--name NAME]
        plughive connect <client> [options]
 
 Add the daemon to an MCP client on this computer. Clients:
@@ -36,27 +36,39 @@ Add the daemon to an MCP client on this computer. Clients:
 installed and already connected.
 
 Options:
-  --url URL       MCP endpoint to write (default: this daemon's endpoint,
-                  from PLUGHIVE_PORT and PLUGHIVE_PUBLIC_URL)
-  --profile ID    use the endpoint of a profile (/p/<ID>/mcp)
-  --name NAME     server name in the client config (default plughive)
-  --dry-run       show the file as it would be written, change nothing
-  --remove        remove the entry instead of adding it
-  --allow-http    write the access key even though the endpoint is plain
-                  http:// on another computer (it then crosses the network
-                  unencrypted)
-  -h, --help      show this help
+  --url URL             MCP endpoint to write (default: this daemon's endpoint,
+                        from PLUGHIVE_PORT and PLUGHIVE_PUBLIC_URL)
+  --profile ID          use the endpoint of a profile (/p/<ID>/mcp)
+  --name NAME           server name in the client config (default plughive)
+  --access-key-env VAR  reference the access key from environment variable VAR
+                        instead of writing a plaintext key into the config file
+                        (supported by cursor, codex, claude-code, vscode,
+                        claude-desktop, windsurf, opencode, gemini-cli,
+                        antigravity)
+  --dry-run             show the file as it would be written, change nothing
+  --remove              remove the entry instead of adding it
+  --allow-http          write the access key even though the endpoint is plain
+                        http:// on another computer (it then crosses the network
+                        unencrypted)
+  -h, --help            show this help
 
 Only the one entry is changed. The file is backed up once before the first
 change, and a file that does not parse is left alone. When
 PLUGHIVE_ACCESS_KEY is set, it is written as an Authorization header where
-the client supports one. The key is only written for an https:// endpoint
-or one on this computer, unless --allow-http is given.`;
+the client supports one (or pass --access-key-env PLUGHIVE_ACCESS_KEY to
+keep the key out of the config file). The key is only written for an
+https:// endpoint or one on this computer, unless --allow-http is given.`;
+
+const CLIENTS_OPTIONS = {
+  name: { type: "string" },
+  help: { type: "boolean", short: "h" },
+} as const;
 
 const OPTIONS = {
   url: { type: "string" },
   profile: { type: "string" },
   name: { type: "string" },
+  "access-key-env": { type: "string" },
   "dry-run": { type: "boolean" },
   remove: { type: "boolean" },
   "allow-http": { type: "boolean" },
@@ -119,8 +131,9 @@ function assertKeyTransport(url: string): void {
   );
 }
 
-function runClients(io: CliIo, deps: ConnectDeps): number {
-  for (const c of listClients(deps.clientEnv ?? {})) {
+function runClients(io: CliIo, deps: ConnectDeps, name?: string): number {
+  const list = listClients({ ...(deps.clientEnv ?? {}), ...(name ? { name } : {}) });
+  for (const c of list) {
     const state = c.error
       ? `config not readable: ${c.error}`
       : c.connected
@@ -140,12 +153,27 @@ export function runConnect(
   io: CliIo,
   deps: ConnectDeps = {},
 ): number {
+  if (command === "clients") {
+    const { values } = parse("clients", argv, CLIENTS_OPTIONS, false);
+    if (values.help) {
+      io.out(CONNECT_HELP);
+      return EXIT_OK;
+    }
+    try {
+      return runClients(io, deps, values.name);
+    } catch (e) {
+      if (e instanceof ClientConfigError) {
+        io.err(`plughive clients: ${e.message}`);
+        return EXIT_FAIL;
+      }
+      throw e;
+    }
+  }
   const { values, positionals } = parse(command, argv, OPTIONS, true);
   if (values.help) {
     io.out(CONNECT_HELP);
     return EXIT_OK;
   }
-  if (command === "clients") return runClients(io, deps);
 
   const [id, ...extra] = positionals;
   if (id === undefined || extra.length > 0 || !isClientId(id)) {
@@ -164,13 +192,21 @@ export function runConnect(
       return EXIT_OK;
     }
     const url = endpoint(io, values.url, values.profile);
-    const accessKey = values.url === undefined ? daemonTarget(io.env).config.accessKey : undefined;
-    if (accessKey && !values["allow-http"]) assertKeyTransport(url);
+    const accessKeyEnv = values["access-key-env"];
+    if (accessKeyEnv !== undefined && !/^[A-Za-z_][A-Za-z0-9_]*$/.test(accessKeyEnv)) {
+      throw new CliError("--access-key-env must be an environment variable name", EXIT_USAGE);
+    }
+    const accessKey =
+      accessKeyEnv === undefined && values.url === undefined
+        ? daemonTarget(io.env).config.accessKey
+        : undefined;
+    if ((accessKey || accessKeyEnv) && !values["allow-http"]) assertKeyTransport(url);
     const opts = {
       ...env,
       url,
       ...(name ? { name } : {}),
       ...(accessKey ? { accessKey } : {}),
+      ...(accessKeyEnv ? { accessKeyEnv } : {}),
     };
     if (values["dry-run"]) {
       const plan = planConnect(id, opts);

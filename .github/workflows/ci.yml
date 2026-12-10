@@ -17,7 +17,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            node: "22"
+            primary: true
+          - os: ubuntu-latest
+            node: "24"
+            primary: false
+          - os: macos-latest
+            node: "22"
+            primary: false
+          - os: windows-latest
+            node: "22"
+            primary: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
@@ -40,7 +52,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: pnpm
 
       - name: node-gyp that knows Visual Studio 2026
@@ -61,14 +73,14 @@ jobs:
         run: pnpm typecheck:tests
 
       - name: Lint
-        if: runner.os == 'Linux'
+        if: matrix.primary
         run: pnpm lint
 
       - name: Test
         run: pnpm test
 
       - name: Dashboard tests
-        if: runner.os == 'Linux'
+        if: matrix.primary
         run: pnpm test:web
 
       - name: Build
@@ -86,19 +98,49 @@ jobs:
         run: node dist/src/cli.js service install --dry-run
 
       - name: Package contents
-        if: runner.os == 'Linux'
+        if: matrix.primary
         # What npm would publish from the build above: bin/export targets
         # present; no .env, token, secrets, tests or stray dist entries.
         run: pnpm check:pack
 
       - name: Pack docs are current
-        if: runner.os == 'Linux'
+        if: matrix.primary
         run: pnpm docs:packs --check
 
       - name: Dependency licenses
-        if: runner.os == 'Linux'
+        if: matrix.primary
         # "pnpm licenses" is a built-in pnpm command; "run" picks the script.
         run: pnpm run licenses
+
+  docker:
+    # Build the release Dockerfile on PRs and pushes so broken Docker builds
+    # are caught before tagging a release.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build image
+        run: docker build -t plughive:ci .
+
+      - name: Smoke test image
+        run: |
+          docker run -d --name plughive-ci -p 127.0.0.1:7777:7777 \
+            --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges \
+            -e PLUGHIVE_ACCESS_KEY="$(openssl rand -hex 32)" \
+            -e PLUGHIVE_SECRETS_PASSPHRASE="$(openssl rand -hex 32)" \
+            plughive:ci
+          for _ in $(seq 1 30); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' plughive-ci)"
+            [ "$status" = "healthy" ] && break
+            sleep 2
+          done
+          docker logs plughive-ci | tail -20
+          [ "$status" = "healthy" ] || { echo "::error::container is $status"; exit 1; }
+          curl -fsS http://127.0.0.1:7777/health
+          docker rm -f plughive-ci
 
   app:
     # The desktop app's Rust code on each OS: type-check and unit tests. The
@@ -106,7 +148,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            node: "22"
+            primary: true
+          - os: ubuntu-latest
+            node: "24"
+            primary: false
+          - os: macos-latest
+            node: "22"
+            primary: false
+          - os: windows-latest
+            node: "22"
+            primary: false
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:

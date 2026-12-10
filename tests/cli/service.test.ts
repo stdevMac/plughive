@@ -1,9 +1,15 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   type ServiceSpec,
+  isTransientCliPath,
   launchAgentPlist,
   planService,
+  runService,
   serviceEnv,
+  startInstalledService,
   systemdUnit,
   windowsTaskXml,
 } from "../../src/cli/service.js";
@@ -65,6 +71,23 @@ describe("service definitions", () => {
     expect(plan.start[0]?.[1]).toContain("/XML");
   });
 
+  it("Windows: passes --home, --port and --secrets from spec.env", () => {
+    const win: ServiceSpec = {
+      node: "C:\\Program Files\\nodejs\\node.exe",
+      script: "C:\\Users\\a\\plughive\\dist\\src\\cli.js",
+      logs: "C:\\Users\\a\\custom home\\logs",
+      env: {
+        PLUGHIVE_HOME: "C:\\Users\\a\\custom home",
+        PLUGHIVE_PORT: "7788",
+        PLUGHIVE_SECRETS: "file",
+      },
+    };
+    const xml = windowsTaskXml(win, "PC\\a");
+    expect(xml).toContain(
+      "<Arguments>&quot;C:\\Users\\a\\plughive\\dist\\src\\cli.js&quot; start --home &quot;C:\\Users\\a\\custom home&quot; --port 7788 --secrets &quot;file&quot;</Arguments>",
+    );
+  });
+
   it("carries only non-secret settings into the definition", () => {
     const env = serviceEnv(
       {
@@ -111,5 +134,120 @@ describe("M-13: no newline, carriage return or NUL in a service definition", () 
     expect(() => windowsTaskXml(spec, "PC\\a\n<Principals>")).toThrow(/newline/);
     // Clean values still render.
     expect(systemdUnit(spec)).toContain("ExecStart=");
+  });
+});
+
+describe("transient npx/dlx path detection and service refresh", () => {
+  it("flags transient package-runner cache paths and allows permanent installs", () => {
+    expect(
+      isTransientCliPath("/Users/alice/.npm/_npx/a1b2c3/node_modules/plughive/dist/src/cli.js"),
+    ).toBe(true);
+    expect(
+      isTransientCliPath(
+        "C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx\\abc\\node_modules\\plughive\\dist\\src\\cli.js",
+      ),
+    ).toBe(true);
+    expect(
+      isTransientCliPath(
+        "/Users/alice/Library/Caches/pnpm/dlx/abc123/pkg/node_modules/plughive/dist/src/cli.js",
+      ),
+    ).toBe(true);
+    expect(isTransientCliPath("/tmp/bunx-501-plughive/node_modules/plughive/dist/src/cli.js")).toBe(
+      true,
+    );
+    expect(isTransientCliPath("/opt/homebrew/lib/node_modules/plughive/dist/src/cli.js")).toBe(
+      false,
+    );
+    expect(isTransientCliPath("/Users/alice/projects/plughive/dist/src/cli.js")).toBe(false);
+  });
+
+  it("re-registers Windows task with schtasks /Create /F when task XML changed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "plughive-svc-win-"));
+    try {
+      const file = join(dir, "plughive-task.xml");
+      writeFileSync(file, "<Task>stale</Task>");
+      const calls: Array<[string, string[]]> = [];
+      const plan = {
+        file,
+        content: "<Task>fresh</Task>",
+        stop: [["schtasks", ["/End", "/TN", "plughive"]] as [string, string[]]],
+        start: [
+          ["schtasks", ["/Create", "/TN", "plughive", "/XML", file, "/F"]] as [string, string[]],
+          ["schtasks", ["/Run", "/TN", "plughive"]] as [string, string[]],
+        ],
+        query: ["schtasks", ["/Query", "/TN", "plughive"]] as [string, string[]],
+      };
+      const res = startInstalledService({}, "win32", {
+        planOverride: { plan, spec: { ...spec, logs: join(dir, "logs") }, canInstall: true },
+        runCmd: (f, a) => {
+          calls.push([f, a]);
+          return { ok: true, out: "" };
+        },
+      });
+      expect(res.ok).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("<Task>fresh</Task>");
+      expect(calls).toEqual([
+        ["schtasks", ["/End", "/TN", "plughive"]],
+        ["schtasks", ["/Create", "/TN", "plughive", "/XML", file, "/F"]],
+        ["schtasks", ["/Run", "/TN", "plughive"]],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reloads and re-enables systemd unit when Linux unit file changed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "plughive-svc-lin-"));
+    try {
+      const file = join(dir, "plughive.service");
+      writeFileSync(file, "[Service]\nExecStart=old\n");
+      const calls: Array<[string, string[]]> = [];
+      const plan = {
+        file,
+        content: "[Service]\nExecStart=new\n",
+        stop: [
+          ["systemctl", ["--user", "disable", "--now", "plughive.service"]] as [string, string[]],
+        ],
+        start: [
+          ["systemctl", ["--user", "daemon-reload"]] as [string, string[]],
+          ["systemctl", ["--user", "enable", "--now", "plughive.service"]] as [string, string[]],
+        ],
+        query: ["systemctl", ["--user", "is-active", "--quiet", "plughive.service"]] as [
+          string,
+          string[],
+        ],
+      };
+      const res = startInstalledService({}, "linux", {
+        planOverride: { plan, spec: { ...spec, logs: join(dir, "logs") }, canInstall: true },
+        runCmd: (f, a) => {
+          calls.push([f, a]);
+          return { ok: true, out: "" };
+        },
+      });
+      expect(res.ok).toBe(true);
+      expect(readFileSync(file, "utf8")).toBe("[Service]\nExecStart=new\n");
+      expect(calls).toEqual([
+        ["systemctl", ["--user", "disable", "--now", "plughive.service"]],
+        ["systemctl", ["--user", "daemon-reload"]],
+        ["systemctl", ["--user", "enable", "--now", "plughive.service"]],
+      ]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("runService accepts --port and rejects empty --home", async () => {
+    const stdout: string[] = [];
+    const io = {
+      out: (l: string) => stdout.push(l),
+      err: () => {},
+      env: {},
+      isTTY: false,
+    };
+    await expect(runService(["status", "--home", ""], io)).rejects.toThrow(
+      /--home must not be empty/,
+    );
+    expect(await runService(["install", "--dry-run", "--port", "7899"], io)).toBe(0);
+    expect(stdout.join("\n")).toContain("7899");
   });
 });

@@ -16,10 +16,13 @@ import {
   ClientConfigError,
   ConfigParseError,
   MCP_REMOTE_VERSION,
+  clientDeeplink,
   connectClient,
   disconnectClient,
   listClients,
   planConnect,
+  removeClient,
+  resolveStableBridge,
 } from "../../src/clients/index.js";
 import { getJsonSection } from "../../src/clients/json-edit.js";
 import { getTomlSection, parseToml } from "../../src/clients/toml-edit.js";
@@ -67,6 +70,12 @@ describe("listClients", () => {
       "cursor",
       "codex",
       "hermes",
+      "vscode",
+      "windsurf",
+      "zed",
+      "opencode",
+      "gemini-cli",
+      "antigravity",
     ]);
     for (const c of list) {
       expect(c.configPath.startsWith(home)).toBe(true);
@@ -75,19 +84,22 @@ describe("listClients", () => {
     }
   });
 
-  it("honours CODEX_HOME, HERMES_HOME and CLAUDE_CONFIG_DIR", () => {
+  it("honours CODEX_HOME, HERMES_HOME and CLAUDE_CONFIG_DIR (including installed detection)", () => {
+    const ccDir = join(home, "cc");
+    mkdirSync(ccDir, { recursive: true });
     const list = listClients({
       ...env(),
       env: {
         CODEX_HOME: join(home, "cx"),
         HERMES_HOME: join(home, "hm"),
-        CLAUDE_CONFIG_DIR: join(home, "cc"),
+        CLAUDE_CONFIG_DIR: ccDir,
       },
     });
-    const byId = Object.fromEntries(list.map((c) => [c.id, c.configPath]));
-    expect(byId.codex).toBe(join(home, "cx", "config.toml"));
-    expect(byId.hermes).toBe(join(home, "hm", "config.yaml"));
-    expect(byId["claude-code"]).toBe(join(home, "cc", ".claude.json"));
+    const byId = Object.fromEntries(list.map((c) => [c.id, c]));
+    expect(byId.codex?.configPath).toBe(join(home, "cx", "config.toml"));
+    expect(byId.hermes?.configPath).toBe(join(home, "hm", "config.yaml"));
+    expect(byId["claude-code"]?.configPath).toBe(join(ccDir, ".claude.json"));
+    expect(byId["claude-code"]?.installed).toBe(true);
   });
 
   it("reports installed, connected and the current url", () => {
@@ -181,11 +193,157 @@ describe("JSON clients", () => {
   });
 
   it("refuses a file that does not parse and leaves it alone", () => {
-    const bad = '{ "mcpServers": { "a": 1, } }';
+    const bad = '{ "mcpServers": { "a": } }';
     write(".cursor/mcp.json", bad);
     expect(() => connectClient("cursor", { ...env(), url: URL1 })).toThrow(ConfigParseError);
     expect(read(".cursor/mcp.json")).toBe(bad);
     expect(backups(".cursor/mcp.json")).toHaveLength(0);
+  });
+
+  it("preserves JSONC line comments, block comments, and trailing commas byte-for-byte", () => {
+    const original = `// Top-level editor settings
+{
+  /* keep this block comment */
+  "theme": "One Dark",
+  "context_servers": {
+    // existing server comment
+    "other": {
+      "url": "http://127.0.0.1:9000/mcp", // trailing comma + inline comment
+    }, // keep inline comment after comma
+  },
+}
+`;
+    write(".config/zed/settings.json", original);
+    connectClient("zed", { ...env(), url: URL1 });
+    const after = read(".config/zed/settings.json");
+    expect(after).toContain("// Top-level editor settings");
+    expect(after).toContain("/* keep this block comment */");
+    expect(after).toContain("// existing server comment");
+    expect(after).toContain("// keep inline comment after comma");
+    expect(listClients(env()).find((c) => c.id === "zed")).toMatchObject({
+      installed: true,
+      connected: true,
+      url: URL1,
+    });
+    // Disconnect removes plughive while keeping all comments intact.
+    const removed = removeClient("zed", env());
+    expect(removed.changed).toBe(true);
+    const restored = read(".config/zed/settings.json");
+    expect(restored).toContain("// Top-level editor settings");
+    expect(restored).toContain("/* keep this block comment */");
+    expect(restored).toContain("// keep inline comment after comma");
+    expect(listClients(env()).find((c) => c.id === "zed")?.connected).toBe(false);
+  });
+
+  it("connects and disconnects all 6 newly added clients with their native schemas", () => {
+    for (const id of [
+      "vscode",
+      "windsurf",
+      "zed",
+      "opencode",
+      "gemini-cli",
+      "antigravity",
+    ] as const) {
+      const res = connectClient(id, { ...env(), url: URL1, accessKey: KEY });
+      expect(res.changed, id).toBe(true);
+      const info = listClients(env()).find((c) => c.id === id);
+      expect(info, id).toMatchObject({ connected: true, url: URL1 });
+      expect(disconnectClient(id, env()).changed, id).toBe(true);
+      expect(listClients(env()).find((c) => c.id === id)?.connected, id).toBe(false);
+    }
+    // Check specific native field shapes
+    expect(JSON.parse(planConnect("vscode", { ...env(), url: URL1 }).after)).toEqual({
+      servers: { plughive: { type: "http", url: URL1 } },
+    });
+    expect(JSON.parse(planConnect("windsurf", { ...env(), url: URL1 }).after)).toEqual({
+      mcpServers: { plughive: { serverUrl: URL1 } },
+    });
+    expect(JSON.parse(planConnect("opencode", { ...env(), url: URL1 }).after)).toEqual({
+      mcp: { plughive: { type: "remote", url: URL1, enabled: true } },
+    });
+    expect(JSON.parse(planConnect("gemini-cli", { ...env(), url: URL1 }).after)).toEqual({
+      mcpServers: { plughive: { httpUrl: URL1 } },
+    });
+    expect(JSON.parse(planConnect("antigravity", { ...env(), url: URL1 }).after)).toEqual({
+      mcpServers: { plughive: { serverUrl: URL1 } },
+    });
+  });
+
+  it("prefers built-in plughive bridge for Claude Desktop when on a stable path", () => {
+    const bridge = {
+      command: "/opt/node/bin/node",
+      args: ["/opt/plughive/dist/src/cli.js", "bridge"],
+    };
+    const plan = planConnect("claude-desktop", { ...env(), url: URL1, accessKey: KEY, bridge });
+    expect(plan.note).toMatch(/built-in stdio bridge/);
+    expect(JSON.parse(plan.after).mcpServers.plughive).toEqual({
+      command: "/opt/node/bin/node",
+      args: ["/opt/plughive/dist/src/cli.js", "bridge", URL1],
+      env: { PLUGHIVE_ACCESS_KEY: KEY },
+    });
+    connectClient("claude-desktop", { ...env(), url: URL1, bridge });
+    expect(listClients(env()).find((c) => c.id === "claude-desktop")).toMatchObject({
+      connected: true,
+      url: URL1,
+    });
+    // resolveStableBridge rejects TS sources and ephemeral _npx paths, accepts real built cli.js
+    expect(resolveStableBridge("/Users/a/repo/src/clients/index.ts")).toBeNull();
+    expect(
+      resolveStableBridge(
+        "/Users/a/.npm/_npx/1234/node_modules/plughive/dist/src/clients/index.js",
+      ),
+    ).toBeNull();
+    const fakePkg = join(home, "global-pkg", "dist", "src");
+    mkdirSync(join(fakePkg, "clients"), { recursive: true });
+    writeFileSync(join(fakePkg, "cli.js"), "// built");
+    const resolved = resolveStableBridge(join(fakePkg, "clients", "index.js"), "/usr/bin/node");
+    expect(resolved).toEqual({
+      command: "/usr/bin/node",
+      args: [join(fakePkg, "cli.js"), "bridge"],
+    });
+  });
+
+  it("supports --access-key-env for env-capable clients and builds 1-click deeplinks", () => {
+    expect(
+      JSON.parse(
+        planConnect("cursor", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" }).after,
+      ).mcpServers.plughive,
+    ).toEqual({
+      url: URL1,
+      headers: { Authorization: "Bearer ${env:PLUGHIVE_ACCESS_KEY}" },
+    });
+    expect(
+      JSON.parse(
+        planConnect("claude-code", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" })
+          .after,
+      ).mcpServers.plughive,
+    ).toEqual({
+      type: "http",
+      url: URL1,
+      headers: { Authorization: "Bearer ${PLUGHIVE_ACCESS_KEY}" },
+    });
+    expect(
+      planConnect("codex", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" }).after,
+    ).toContain('bearer_token_env_var = "PLUGHIVE_ACCESS_KEY"');
+    expect(
+      JSON.parse(
+        planConnect("opencode", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" }).after,
+      ).mcp.plughive.headers,
+    ).toEqual({ Authorization: "Bearer {env:PLUGHIVE_ACCESS_KEY}" });
+    expect(() =>
+      planConnect("hermes", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" }),
+    ).toThrow(ClientConfigError);
+    expect(() =>
+      planConnect("zed", { ...env(), url: URL1, accessKeyEnv: "PLUGHIVE_ACCESS_KEY" }),
+    ).toThrow(ClientConfigError);
+
+    expect(clientDeeplink("cursor", URL1, { accessKeyEnv: "PLUGHIVE_ACCESS_KEY" })).toMatch(
+      /^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?/,
+    );
+    expect(clientDeeplink("vscode", URL1, { accessKeyEnv: "PLUGHIVE_ACCESS_KEY" })).toMatch(
+      /^vscode:mcp\/install\?/,
+    );
+    expect(clientDeeplink("zed", URL1)).toBeNull();
   });
 
   it("refuses duplicate keys and a non-object root", () => {

@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -11,10 +12,11 @@ import { type Server, createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { runCli } from "../../src/cli.js";
 import type { CliIo } from "../../src/cli/args.js";
-import { clean, subHelp } from "../../src/cli/common.js";
+import { clean, homeEnv, subHelp } from "../../src/cli/common.js";
 import { runConnect } from "../../src/cli/connect.js";
 import { cursorDeeplink, cursorServerConfig } from "../../src/cli/cursor-link.js";
 import { checkHome, checkNode, checkPort } from "../../src/cli/doctor.js";
@@ -874,5 +876,251 @@ describe("clean", () => {
     expect(clean("ok\u001b[2K\u001b[1Arewritten\u009b\u0007\tend\n")).toBe(
       "ok[2K[1Arewritten\tend\n",
     );
+  });
+});
+
+describe("CLI consistency and dead-end fixes", () => {
+  it("COMMON_OPTIONS supports --port and rejects empty --home", async () => {
+    const env = homeEnv(capture(), "/tmp/ph-home", "7891");
+    expect(env.PLUGHIVE_PORT).toBe("7891");
+    expect(() => homeEnv(capture(), "")).toThrow(/--home must not be empty/);
+    expect(await runCli(["pack", "list", "--home", ""], capture())).toBe(2);
+    expect(await runCli(["triggers", "list", "--port", "99999"], capture())).toBe(2);
+  });
+
+  it("dashboard refuses to open a dead browser URL when daemon is down, while --print still prints", async () => {
+    const port = await unusedPort();
+    const env = { PLUGHIVE_HOME: home, PLUGHIVE_PORT: String(port) };
+    const noPrint = capture(env);
+    expect(await runCli(["dashboard"], noPrint)).toBe(1);
+    expect(noPrint.stderr.join("\n")).toContain("plughive up");
+
+    const withPrint = capture(env);
+    expect(await runCli(["dashboard", "--print"], withPrint)).toBe(0);
+    expect(withPrint.stdout.join("\n")).toMatch(
+      new RegExp(`http://127\\.0\\.0\\.1:${port}/#token=`),
+    );
+  });
+
+  it("doctor enforces assertEncryptedSecretsOnNetwork on non-loopback bind", async () => {
+    const port = await unusedPort();
+    const io = capture({
+      PLUGHIVE_HOME: home,
+      PLUGHIVE_PORT: String(port),
+      PLUGHIVE_BIND_HOST: "0.0.0.0",
+      PLUGHIVE_ACCESS_KEY: "0123456789abcdef0123456789abcdef",
+      PLUGHIVE_SECRETS: "file",
+    });
+    const code = await runCli(["doctor"], io);
+    expect(code).toBe(1);
+    expect(io.stdout.join("\n")).toMatch(/FAIL auth:.*PLUGHIVE_SECRETS_PASSPHRASE/);
+  });
+
+  it("clients validates flags and honors --name; connect supports --access-key-env", async () => {
+    expect(await runCli(["clients", "--bogus-flag"], capture())).toBe(2);
+    expect(await runCli(["clients", "extra-arg"], capture())).toBe(2);
+    const cHome = mkdtempSync(join(tmpdir(), "plughive-cli-envref-"));
+    try {
+      const deps = {
+        clientEnv: { home: cHome, env: {}, platform: "darwin" as const, applicationsDirs: [] },
+      };
+      const c = capture({ PLUGHIVE_ACCESS_KEY: "0123456789abcdef0123456789abcdef" });
+      expect(
+        runConnect(
+          "connect",
+          ["cursor", "--name", "custom", "--access-key-env", "PLUGHIVE_ACCESS_KEY"],
+          c,
+          deps,
+        ),
+      ).toBe(0);
+      const written = readFileSync(join(cHome, ".cursor", "mcp.json"), "utf8");
+      expect(written).toContain("${env:PLUGHIVE_ACCESS_KEY}");
+      expect(written).not.toContain("0123456789abcdef");
+
+      const listIo = capture();
+      expect(runConnect("clients", ["--name", "custom"], listIo, deps)).toBe(0);
+      expect(listIo.stdout.join("\n")).toContain("connected");
+    } finally {
+      rmSync(cHome, { recursive: true, force: true });
+    }
+  });
+
+  it("pack add --json and pack remove --json emit valid JSON", async () => {
+    const src = join(home, "src-pack");
+    mkdirSync(src, { recursive: true });
+    writeFileSync(
+      join(src, "pack.json"),
+      JSON.stringify({
+        id: "json-demo",
+        name: "JSON Demo",
+        version: "1.0.0",
+        apiVersion: 1,
+        entry: "index.js",
+      }),
+    );
+    writeFileSync(
+      join(src, "index.js"),
+      "export default (api) => api.definePack({ tools: [] });\n",
+    );
+
+    const addIo = capture({ PLUGHIVE_HOME: home, PLUGHIVE_PORT: String(await unusedPort()) });
+    expect(await runCli(["pack", "add", src, "--json"], addIo)).toBe(0);
+    const added = JSON.parse(addIo.stdout.join("\n")) as { id: string; version: string };
+    expect(added.id).toBe("json-demo");
+    expect(added.version).toBe("1.0.0");
+
+    const rmIo = capture({ PLUGHIVE_HOME: home, PLUGHIVE_PORT: String(await unusedPort()) });
+    expect(await runCli(["pack", "remove", "json-demo", "--json"], rmIo)).toBe(0);
+    const removed = JSON.parse(rmIo.stdout.join("\n")) as { id: string; removed: boolean };
+    expect(removed).toMatchObject({ id: "json-demo", removed: true });
+  });
+
+  it("triggers update rejects contradictory flags and reads --args - from stdin once", async () => {
+    const io = capture({ PLUGHIVE_HOME: home });
+    expect(await runCli(["triggers", "update", "t1", "--catch-up", "--no-catch-up"], io)).toBe(2);
+    expect(await runCli(["triggers", "update", "t1", "--use-body", "--no-use-body"], io)).toBe(2);
+
+    // Real stdin pipe test for `triggers update t1 --args - b=2 --profile ops`.
+    const token = loadOrCreateAdminToken(home, {}).token;
+    let patchedBody: Record<string, unknown> | null = null;
+    const srv = createServer((req, res) => {
+      if (req.headers.authorization !== `Bearer ${token}`) {
+        res.writeHead(401);
+        res.end();
+        return;
+      }
+      if (req.method === "GET" && req.url === "/api/triggers/t1") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            trigger: {
+              id: "t1",
+              name: "Daily",
+              kind: "cron",
+              workflow: "wf_demo",
+              args: { existing: 1 },
+              schedule: "0 9 * * *",
+              timezone: "UTC",
+              catch_up: false,
+              use_body: false,
+              enabled: true,
+              profile: null,
+              callback: null,
+              webhook_url: null,
+              next_run_at: null,
+              last_run: null,
+              created_at: "2026-01-01T00:00:00Z",
+              updated_at: "2026-01-01T00:00:00Z",
+            },
+            runs: [],
+          }),
+        );
+        return;
+      }
+      if (req.method === "PATCH" && req.url === "/api/triggers/t1") {
+        let raw = "";
+        req.on("data", (c) => {
+          raw += c;
+        });
+        req.on("end", () => {
+          patchedBody = JSON.parse(raw) as Record<string, unknown>;
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              trigger: {
+                id: "t1",
+                name: "Daily",
+                kind: "cron",
+                workflow: "wf_demo",
+                args: patchedBody.args ?? {},
+                schedule: "0 9 * * *",
+                timezone: "UTC",
+                catch_up: false,
+                use_body: false,
+                enabled: true,
+                profile: patchedBody.profile ?? null,
+                callback: null,
+                webhook_url: null,
+                next_run_at: null,
+                last_run: null,
+                created_at: "2026-01-01T00:00:00Z",
+                updated_at: "2026-01-01T00:00:00Z",
+              },
+            }),
+          );
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((done) => srv.listen(0, "127.0.0.1", done));
+    const port = (srv.address() as AddressInfo).port;
+    const root = fileURLToPath(new URL("../..", import.meta.url));
+    const tsxCli = join(root, "node_modules", "tsx", "dist", "cli.mjs");
+    const cliEntry = join(root, "src", "cli.ts");
+    try {
+      const res = await new Promise<{ code: number | null; out: string }>(
+        (resolveChild, reject) => {
+          const child = spawn(
+            process.execPath,
+            [
+              tsxCli,
+              cliEntry,
+              "triggers",
+              "update",
+              "t1",
+              "--port",
+              String(port),
+              "--home",
+              home,
+              "--profile",
+              "ops",
+              "--args",
+              "-",
+              "b=two",
+              "--json",
+            ],
+            { env: { ...process.env, PLUGHIVE_NO_DOTENV: "1" }, stdio: ["pipe", "pipe", "pipe"] },
+          );
+          let out = "";
+          child.stdout.on("data", (c) => {
+            out += c;
+          });
+          child.stderr.on("data", (c) => {
+            out += c;
+          });
+          child.on("error", reject);
+          child.on("close", (code) => resolveChild({ code, out }));
+          child.stdin.end(JSON.stringify({ fromStdin: true }));
+        },
+      );
+      expect(res.code, res.out).toBe(0);
+      expect(patchedBody).toEqual({
+        profile: "ops",
+        args: { existing: 1, fromStdin: true, b: "two" },
+      });
+    } finally {
+      await new Promise<void>((done) => srv.close(() => done()));
+    }
+  }, 30_000);
+
+  it("skills list, show, and export work offline", async () => {
+    const listIo = capture({ PLUGHIVE_HOME: home });
+    expect(await runCli(["skills", "list", "--json"], listIo)).toBe(0);
+    const skills = JSON.parse(listIo.stdout.join("\n")) as Array<{ pack: string; name: string }>;
+    expect(skills.length).toBeGreaterThan(10);
+    expect(skills.some((s) => s.pack === "web")).toBe(true);
+
+    const showIo = capture({ PLUGHIVE_HOME: home });
+    expect(await runCli(["skills", "show", "web/web"], showIo)).toBe(0);
+    expect(showIo.stdout.join("\n")).toContain("# Web");
+
+    const exportDir = join(home, "exported-skills");
+    const expIo = capture({ PLUGHIVE_HOME: home });
+    expect(await runCli(["skills", "export", exportDir, "--pack", "web", "--json"], expIo)).toBe(0);
+    const exported = JSON.parse(expIo.stdout.join("\n")) as { exported: Array<{ dest: string }> };
+    expect(exported.exported.length).toBeGreaterThan(0);
+    expect(readFileSync(exported.exported[0]?.dest ?? "", "utf8")).toContain("# Web");
   });
 });

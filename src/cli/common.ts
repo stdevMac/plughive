@@ -20,25 +20,34 @@ import {
   cleanLine,
   jsonText,
   parse,
+  parsePort,
 } from "./args.js";
 
 export { clean } from "./args.js";
 
 /** The flags every management sub-command accepts. */
 export const COMMON_OPTIONS = {
+  port: { type: "string" },
   home: { type: "string" },
   json: { type: "boolean" },
   help: { type: "boolean", short: "h" },
 } as const satisfies Options;
 
 export const COMMON_HELP = `Common options:
+  --port N      port of the daemon (PLUGHIVE_PORT, default 7777)
   --home DIR    data directory of the daemon (PLUGHIVE_HOME)
   --json        print JSON (the daemon's own answer) instead of text
   -h, --help    show this help`;
 
-export function homeEnv(io: CliIo, home: string | undefined): NodeJS.ProcessEnv {
+export function homeEnv(
+  io: CliIo,
+  home: string | undefined,
+  port?: string | undefined,
+): NodeJS.ProcessEnv {
   const env = { ...io.env };
+  if (port !== undefined) env.PLUGHIVE_PORT = String(parsePort(port));
   if (home !== undefined) {
+    if (!home.trim()) throw new CliError("--home must not be empty", EXIT_USAGE);
     env.PLUGHIVE_HOME = resolve(home);
     env.PLUGHIVE_ROOT = env.PLUGHIVE_HOME;
   }
@@ -143,7 +152,7 @@ export function sub<O extends Options>(
     );
   }
   const values = parsed.values as Record<string, unknown>;
-  const env = homeEnv(io, values.home as string | undefined);
+  const env = homeEnv(io, values.home as string | undefined, values.port as string | undefined);
   let client: ApiClient | null = null;
   const ctx: Ctx = {
     io,

@@ -228,7 +228,7 @@ async function list(env: NodeJS.ProcessEnv, io: CliIo, json: boolean): Promise<n
   return EXIT_OK;
 }
 
-async function add(spec: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<number> {
+async function add(spec: string, env: NodeJS.ProcessEnv, io: CliIo, json = false): Promise<number> {
   const { config } = daemonTarget(env);
   let source = resolve(spec);
   let cleanup: string | null = null;
@@ -236,7 +236,7 @@ async function add(spec: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<num
     if (isGitUrl(spec)) {
       cleanup = mkdtempSync(join(tmpdir(), "plughive-pack-"));
       source = join(cleanup, "pack");
-      io.out(`Cloning ${redactUrl(spec)}`);
+      if (!json) io.out(`Cloning ${redactUrl(spec)}`);
       await gitClone(spec, source);
     } else if (spec.startsWith("-") || !existsSync(source) || !lstatSync(source).isDirectory()) {
       throw new CliError(`${spec} is not a folder or an https/ssh git URL`, EXIT_USAGE);
@@ -269,12 +269,29 @@ async function add(spec: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<num
       rmSync(dest, { recursive: true, force: true });
       throw e;
     }
-    io.out(`Added pack "${manifest.id}" ${manifest.version} in ${dest}`);
-    if (skipped.length) io.out(`Skipped symbolic links: ${skipped.join(", ")}`);
 
     const api = await optionalClient(env);
     if (api) {
       await api.post(`/api/packs/${encodeURIComponent(manifest.id)}/reload`);
+    }
+    if (json) {
+      io.out(
+        jsonText(
+          {
+            id: manifest.id,
+            version: manifest.version,
+            path: dest,
+            skipped,
+            reloaded: Boolean(api),
+          },
+          2,
+        ),
+      );
+      return EXIT_OK;
+    }
+    io.out(`Added pack "${manifest.id}" ${manifest.version} in ${dest}`);
+    if (skipped.length) io.out(`Skipped symbolic links: ${skipped.join(", ")}`);
+    if (api) {
       io.out("The daemon found it. It is disabled until you review and enable it.");
     } else {
       io.out("No daemon is running; it will find the pack on its next start, disabled.");
@@ -290,7 +307,12 @@ async function add(spec: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<num
   }
 }
 
-async function remove(id: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<number> {
+async function remove(
+  id: string,
+  env: NodeJS.ProcessEnv,
+  io: CliIo,
+  json = false,
+): Promise<number> {
   if (!/^[a-z][a-z0-9-]{1,31}$/.test(id))
     throw new CliError(`"${id}" is not a pack id`, EXIT_USAGE);
   const { config } = daemonTarget(env);
@@ -308,6 +330,20 @@ async function remove(id: string, env: NodeJS.ProcessEnv, io: CliIo): Promise<nu
   const target = join(trash, `${id}-${new Date().toISOString().replace(/[:.]/g, "-")}`);
   renameSync(dir, target);
   if (api) await api.post(`/api/packs/${encodeURIComponent(id)}/reload`);
+  if (json) {
+    io.out(
+      jsonText(
+        {
+          id,
+          removed: true,
+          backupPath: target,
+          reloaded: Boolean(api),
+        },
+        2,
+      ),
+    );
+    return EXIT_OK;
+  }
   io.out(
     `Removed pack "${id}". Its files are in ${target}; delete that folder when you no longer need it.`,
   );
@@ -588,7 +624,7 @@ function printSettings(io: CliIo, body: Record<string, unknown>): void {
 export async function runPack(argv: string[], io: CliIo): Promise<number> {
   const legacy = async (name: "list" | "add" | "remove", args: string[]) => {
     const { values, positionals } = parse(`pack ${name}`, args, { ...COMMON_OPTIONS }, true);
-    const env = homeEnv(io, values.home);
+    const env = homeEnv(io, values.home, values.port);
     const want = name === "list" ? 0 : 1;
     if (positionals.length < want) {
       throw new CliError(
@@ -598,9 +634,10 @@ export async function runPack(argv: string[], io: CliIo): Promise<number> {
     }
     if (positionals.length > want)
       throw new CliError(`too many arguments for "pack ${name}"`, EXIT_USAGE);
-    if (name === "list") return list(env, io, values.json === true);
-    if (name === "add") return add(positionals[0] ?? "", env, io);
-    return remove(positionals[0] ?? "", env, io);
+    const json = values.json === true;
+    if (name === "list") return list(env, io, json);
+    if (name === "add") return add(positionals[0] ?? "", env, io, json);
+    return remove(positionals[0] ?? "", env, io, json);
   };
   return runGroup("pack", PACK_HELP, argv, io, {
     list: (a) => legacy("list", a),

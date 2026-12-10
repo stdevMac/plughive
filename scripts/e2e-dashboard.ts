@@ -21,6 +21,23 @@ import { fileURLToPath } from "node:url";
 import { type Browser, type Page, chromium } from "playwright";
 import sharp from "sharp";
 
+// Minimal module-scoped browser DOM shapes for Playwright page.evaluate callbacks,
+// avoiding pulling the global DOM lib into Node-targeted typechecks.
+interface BrowserElement {
+  innerText?: string;
+  closest(selector: string): BrowserElement | null;
+  getAttribute(name: string): string | null;
+  dataset: Record<string, string | undefined>;
+  scrollWidth: number;
+  clientWidth: number;
+}
+type HTMLElement = BrowserElement;
+declare const document: {
+  activeElement: BrowserElement | null;
+  documentElement: BrowserElement;
+  querySelector(selector: string): BrowserElement | null;
+};
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const PORT = 7793;
 const BASE = `http://127.0.0.1:${PORT}`;

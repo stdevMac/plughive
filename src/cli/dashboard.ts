@@ -49,14 +49,18 @@ export async function runDashboard(argv: string[], io: CliIo): Promise<number> {
     throw new CliError(e instanceof Error ? e.message : String(e));
   }
   const link = dashboardUrl(target.baseUrl, token);
-  if (!(await daemonUp(target.localUrl))) {
-    io.err(
-      `No daemon answers on ${target.baseUrl} yet; the link works once "plughive start" runs.`,
-    );
-  }
+  const up = await daemonUp(target.localUrl);
   if (values.print) {
+    if (!up) {
+      io.err(`No daemon answers on ${target.baseUrl} yet; the link works once "plughive up" runs.`);
+    }
     io.out(link);
     return EXIT_OK;
+  }
+  if (!up) {
+    throw new CliError(
+      `no plughive daemon answers on ${target.baseUrl}. Start it with "plughive up" (or pass --print for the sign-in link).`,
+    );
   }
   if (await openInBrowser(link)) {
     io.out(`Opened the dashboard of ${target.baseUrl}`);

@@ -18,7 +18,14 @@ You need Node.js 22 or later. Pick one way to run it.
 npx plughive
 ```
 
-Pass `--yes` to accept defaults without prompting, `--foreground` to stay attached to the terminal, or manage the background daemon with `plughive status`, `plughive dashboard`, `plughive stop`, `plughive restart` and `plughive logs`.
+**Global install** (recommended for daily use, start-at-login via `plughive service install`, and the built-in Claude Desktop bridge):
+
+```sh
+npm i -g plughive
+plughive
+```
+
+Pass `--yes` to accept defaults without prompting, `--foreground` to stay attached to the terminal, or manage the background daemon with `plughive status`, `plughive dashboard`, `plughive stop`, `plughive restart` and `plughive logs` (prefix with `npx` if you did not install globally).
 
 **Docker image** (linux/amd64 and linux/arm64). On a network bind the daemon
 needs an access key and a secrets passphrase. This keeps them in a private
@@ -109,9 +116,13 @@ plughive clients
 plughive connect claude-code
 ```
 
-Clients: `claude-desktop`, `claude-code`, `cursor`, `codex`, `hermes`. Add
-`--dry-run` to see the file first, `--profile <id>` for a profile endpoint,
-`--remove` to undo. To write a client's config by hand, use the snippets below.
+Clients (11 supported): `claude-desktop`, `claude-code`, `cursor`, `codex`,
+`hermes`, `vscode`, `windsurf`, `zed`, `opencode`, `gemini-cli`,
+`antigravity`. JSONC comments and trailing commas in editor configs are
+preserved. Add `--dry-run` to see the file first, `--profile <id>` for a
+profile endpoint, `--access-key-env PLUGHIVE_ACCESS_KEY` to write an env-var
+reference instead of a literal key, or `--remove` to undo. To write a client's
+config by hand, use the snippets below.
 
 ### Cursor
 
@@ -188,31 +199,28 @@ entry from the command line.
 ### Claude Desktop
 
 Claude Desktop starts local servers as commands, so it reaches an HTTP
-endpoint through the `mcp-remote` bridge from npm. `plughive connect
-claude-desktop` writes this entry for you. By hand, in
-`claude_desktop_config.json`:
+endpoint through a stdio bridge. When `plughive` is installed globally
+(`npm i -g plughive`), `plughive connect claude-desktop` writes plughive's
+own built-in `plughive bridge` command (no third-party npm packages needed):
 
 ```json
 {
   "mcpServers": {
     "plughive": {
-      "command": "npx",
-      "args": [
-        "-y", "mcp-remote@0.16.7", "http://127.0.0.1:7777/mcp",
-        "--transport", "http-only",
-        "--header", "Authorization:${AUTH_HEADER}"
-      ],
-      "env": { "AUTH_HEADER": "Bearer <your access key>" }
+      "command": "plughive",
+      "args": ["bridge", "http://127.0.0.1:7777/mcp"],
+      "env": { "PLUGHIVE_ACCESS_KEY": "<your access key>" }
     }
   }
 }
 ```
 
-`mcp-remote` is a third-party package that receives your access key. Keep
-the exact version pin (`mcp-remote@0.16.7`, the version plughive writes) so
-`npx` never fetches a newer release on its own, and keep the file readable by
-you only (`chmod 600`; plughive's own writes do this). Shipping a bundled
-bridge, so that no npm download is involved, is future work.
+(Pass `--access-key-env PLUGHIVE_ACCESS_KEY` to omit the `env` block and read
+the key from your environment.) When run from an ephemeral `npx` cache,
+`plughive connect claude-desktop` falls back to pinned
+`npx -y mcp-remote@0.16.7` so the config never points at an evicted cache
+folder. Keep the file readable by you only (`chmod 600`; plughive's own
+writes do this).
 
 ## What you get per key
 
@@ -260,6 +268,8 @@ until you save the key in the dashboard. The full list is in
 | `MISTRAL_API_KEY` | mistral | Document and image OCR to markdown with Mistral OCR (`parse_document`) |
 | `DEEPL_API_KEY` | deepl | Translation with DeepL, Free or Pro key (`translate_text`) |
 | `SUPADATA_API_KEY` | supadata | Transcripts of YouTube, TikTok, Instagram, X and video-file URLs (`get_media_transcript`) |
+| none (off by default) | machines | SSH fleet commands and file copy on allowlisted hosts (configured in pack settings) |
+| `X402_PRIVATE_KEY` (off by default) | x402 | Pay-per-request HTTP calls using EIP-3009 USDC authorizations on Base |
 
 The `mounts` pack lists remote MCP servers (Exa, Tavily, Linear and others)
 that stay off until you switch one on and give it its key. Servers that sign
@@ -325,10 +335,12 @@ Details and limits: [docs/security.md](docs/security.md) and [SECURITY.md](SECUR
 
 ## Limits
 
-- Every call to a paid provider (OpenRouter, fal, Replicate, Gemini,
-  ElevenLabs, Firecrawl, Apollo, Dub, DataForSEO, Telegram) is tested against
-  mocks only. None runs against the real API in the test suite. Expect
-  mismatches with live APIs and report them.
+- Every call to a paid external provider pack (OpenRouter, fal, Replicate,
+  Gemini, ElevenLabs, Firecrawl, Exa, Tavily, Brave, Parallel, Jina, Mistral,
+  DeepL, Supadata, Apollo, Dub, DataForSEO, Telegram, Resend, AgentMail,
+  Twilio, Vapi, Browserbase, Steel, Ayrshare, stock/maps/finance/share/calendar/sandbox/x402)
+  is tested against mocks only. None runs against the real API in the test
+  suite. Expect mismatches with live APIs and report them.
 - One user per daemon. There are no accounts, quotas or tenants.
 - Cost figures in the usage page are estimates.
 - The desktop app is not signed for distribution: ad-hoc on macOS (not

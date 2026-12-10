@@ -112,15 +112,17 @@ Before a provider runs, the router asks it for an estimate:
 - Local providers (ComfyUI, local models) estimate 0. A free call never asks
   and never counts against a cap, unless its provider is in
   `always_ask_providers`.
-- Gemini image, video and music calls estimate from a static price table.
-- Other providers (fal, replicate, openrouter, ...) give no estimate: their
-  cost is unknown until the call ran.
+- Gemini, fal, Replicate, OpenRouter and ElevenLabs estimate from per-provider
+  pricing tables when the model is known (falling back to unknown cost for
+  unpriced or custom models).
+- Other providers give no pre-call estimate: their cost is unknown until the
+  call runs.
 
 Pack tools that spend money without going through a capability are tagged
-`paid` (the fal, replicate and openrouter run and catalog tools). Their cost is
-unknown before they run: they are blocked or asked about only when a cap is
-already used up, when an auto-approve amount is set, or when they are in
-`always_ask_tools`. The `gemini_*` pack tools are not tagged.
+`paid` (including `fal_*`, `replicate_*`, `openrouter_*`, `gemini_*`, and
+other paid pack tools). When a tool has no pre-call estimate, it is blocked or
+asked about when a cap is already used up, when an auto-approve amount is set,
+or when it is in `always_ask_tools`.
 
 ## max_cost_usd
 

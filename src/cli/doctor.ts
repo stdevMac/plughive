@@ -12,7 +12,12 @@ import { createServer } from "node:net";
 import { resolve } from "node:path";
 import { UserMountStore } from "../core/mounts/user-mounts.js";
 import { buildBackend } from "../core/secrets/store.js";
-import { assertNoMultiKeyConfig, assertSafeBind, isLoopbackHost } from "../lib/access-key.js";
+import {
+  assertEncryptedSecretsOnNetwork,
+  assertNoMultiKeyConfig,
+  assertSafeBind,
+  isLoopbackHost,
+} from "../lib/access-key.js";
 import { type AppConfig, daemonOrigin, loadConfig } from "../lib/config.js";
 import { daemonUp } from "./api.js";
 import { CliError, type CliIo, EXIT_FAIL, EXIT_OK, parse, parsePort } from "./args.js";
@@ -78,19 +83,6 @@ function checkSqlite(): Check {
   }
 }
 
-async function checkSharp(): Promise<Check> {
-  try {
-    await import("sharp");
-    return { name: "sharp", level: "ok", detail: "native module loads" };
-  } catch (e) {
-    return {
-      name: "sharp",
-      level: "warn",
-      detail: `does not load (${message(e)}); image resizing and screenshots will fail`,
-    };
-  }
-}
-
 function checkFfmpeg(): Promise<Check> {
   return new Promise((done) => {
     execFile("ffmpeg", ["-version"], { timeout: 10_000 }, (err, stdout) => {
@@ -120,10 +112,15 @@ async function checkPlaywright(): Promise<Check> {
       name: "browser",
       level: "warn",
       detail:
-        'Playwright Chromium is not installed; web screenshots will fail. Run "npx playwright install chromium".',
+        'Playwright Chromium is not installed; browser screenshots will fall back to HTTP fetch. Run "npx playwright install chromium" to enable.',
     };
-  } catch (e) {
-    return { name: "browser", level: "warn", detail: `playwright does not load (${message(e)})` };
+  } catch {
+    return {
+      name: "browser",
+      level: "warn",
+      detail:
+        'optional playwright package is not installed; headless browser tools are unavailable (install playwright and run "npx playwright install chromium" to enable)',
+    };
   }
 }
 
@@ -148,7 +145,7 @@ export function checkHome(root: string): Check {
   }
 }
 
-/** Free, taken by an plughive daemon (warn), or taken by something else (fail). */
+/** Free, taken by a plughive daemon (warn), or taken by something else (fail). */
 export async function checkPort(
   cfg: Pick<AppConfig, "bindHost" | "port" | "publicUrl">,
 ): Promise<Check> {
@@ -162,7 +159,7 @@ export async function checkPort(
   if (free === "EADDRINUSE") {
     const base = daemonOrigin({ ...cfg, publicUrl: null });
     if (await daemonUp(base)) {
-      return { name: "port", level: "warn", detail: `an plughive daemon already runs on ${base}` };
+      return { name: "port", level: "warn", detail: `a plughive daemon already runs on ${base}` };
     }
     return {
       name: "port",
@@ -252,6 +249,7 @@ export async function runChecks(env: NodeJS.ProcessEnv): Promise<Check[]> {
   try {
     assertNoMultiKeyConfig(env);
     assertSafeBind(cfg.bindHost, cfg.accessKey);
+    assertEncryptedSecretsOnNetwork(cfg.bindHost, env);
     checks.push({
       name: "auth",
       level: "ok",
@@ -267,7 +265,6 @@ export async function runChecks(env: NodeJS.ProcessEnv): Promise<Check[]> {
   checks.push(checkHome(cfg.root));
   checks.push(await checkPort(cfg));
   checks.push(await checkSecrets(cfg, env));
-  checks.push(await checkSharp());
   checks.push(await checkFfmpeg());
   checks.push(await checkPlaywright());
   checks.push({

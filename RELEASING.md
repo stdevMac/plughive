@@ -3,8 +3,9 @@
 A release is a tag. Pushing `vX.Y.Z` runs
 [.github/workflows/release.yml](.github/workflows/release.yml), which:
 
-1. checks that the tag matches `version` in `package.json`, then typechecks,
-   tests, builds, smoke-tests and checks the npm package contents;
+1. checks that the tag matches `version` in `package.json`, then runs
+   typechecks, lint, tests, build, smoke test, pack contents check, pack docs
+   check, dependency licenses and production audit;
 2. publishes `plughive@X.Y.Z` to npm with provenance (`latest` tag, or `next`
    for a pre-release such as `1.2.0-rc.1`);
 3. builds the Docker image on native amd64 and arm64 runners and pushes
@@ -22,7 +23,9 @@ is skipped, and an existing GitHub Release is updated.
 ```sh
 # 1. In CHANGELOG.md, rename "## Unreleased" to "## X.Y.Z" (add a new empty
 #    "## Unreleased" above it if you like).
-# 2. Bump the version without npm creating a tag:
+# 2. Bump the version without npm creating a tag (also keep web/package.json,
+#    plugin/.claude-plugin/plugin.json, app/src-tauri/tauri.conf.json and
+#    app/src-tauri/Cargo.toml in sync when shipping those artifacts):
 npm version X.Y.Z --no-git-tag-version
 git commit -am "Release X.Y.Z"
 git tag vX.Y.Z

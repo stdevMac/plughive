@@ -2,11 +2,12 @@
 // list_artifacts, all free. `generate_image` is a paid provider call, so it
 // runs only with an explicit `--paid` flag: `pnpm smoke -- --paid`.
 import { config } from "dotenv";
-config();
+if (process.env.PLUGHIVE_NO_DOTENV !== "1") config();
 
 const PAID = process.argv.slice(2).includes("--paid");
 
 const base = process.env.PLUGHIVE_URL ?? "http://127.0.0.1:7777";
+const accessKey = process.env.PLUGHIVE_ACCESS_KEY?.trim() || undefined;
 
 let sessionId: string | undefined;
 let nextId = 1;
@@ -21,6 +22,7 @@ Promise<any> {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
   };
+  if (accessKey) headers.Authorization = `Bearer ${accessKey}`;
   if (sessionId) headers["Mcp-Session-Id"] = sessionId;
 
   const body = expectResponse
@@ -52,7 +54,7 @@ console.log("health:", await (await fetch(`${base}/health`)).json());
 
 console.log("initialize...");
 const init = await rpc("initialize", {
-  protocolVersion: "2024-11-05",
+  protocolVersion: "2025-06-18",
   capabilities: {},
   clientInfo: { name: "plughive-smoke", version: "0.1.0" },
 });

@@ -51,6 +51,7 @@ import {
   builtCliPath,
   inspectService,
   installService,
+  isTransientCliPath,
   startInstalledService,
 } from "./service.js";
 import { runStart } from "./start.js";
@@ -155,16 +156,24 @@ export interface LifecycleDeps {
   waitForUp?: (localUrl: string, timeoutMs?: number) => Promise<boolean>;
 }
 
-const CLIENT_LABELS: Record<string, string> = {
-  "claude-code": "Claude Code",
-  "claude-desktop": "Claude Desktop",
-  cursor: "Cursor",
-  codex: "Codex",
-  hermes: "Hermes",
-};
+/** True when invoked via `npx` / `pnpm dlx` / `bunx` (no permanent `plughive` on PATH). */
+export function isNpxInvocation(
+  env: NodeJS.ProcessEnv = process.env,
+  scriptPath: string = fileURLToPath(import.meta.url),
+  argv1: string | undefined = process.argv[1],
+): boolean {
+  if (env.npm_command === "exec" || env.npm_lifecycle_event === "npx") return true;
+  if (isTransientCliPath(scriptPath)) return true;
+  if (argv1 && isTransientCliPath(argv1)) return true;
+  return false;
+}
 
-function labelOf(id: string): string {
-  return CLIENT_LABELS[id] ?? id;
+function cliPrefix(env: NodeJS.ProcessEnv): string {
+  return isNpxInvocation(env) ? "npx plughive" : "plughive";
+}
+
+function labelOf(c: Pick<ClientInfo, "id" | "name">): string {
+  return c.name || c.id;
 }
 
 function readSmallFile(path: string, maxBytes = 64 * 1024): string | null {
@@ -360,7 +369,7 @@ export async function startBackgroundDaemon(
     installServiceNow?: boolean;
     deps?: LifecycleDeps;
   } = {},
-): Promise<{ mode: string; logs: string }> {
+): Promise<{ mode: string; logs: string; serviceInstalled: boolean }> {
   const deps = opts.deps ?? {};
   const target = daemonTarget(env);
   const dataDir = target.config.root;
@@ -375,7 +384,7 @@ export async function startBackgroundDaemon(
   if (svc.installed) {
     const started = (deps.startSvc ?? startInstalledService)(env);
     if (started.ok && (await waitUp(target.localUrl))) {
-      return { mode: started.kindLabel, logs: started.logs };
+      return { mode: started.kindLabel, logs: started.logs, serviceInstalled: true };
     }
     io.err(
       `Note: could not start via ${started.kindLabel}${started.error ? ` (${started.error})` : ""}; starting in the background directly.`,
@@ -387,7 +396,7 @@ export async function startBackgroundDaemon(
     try {
       const installed = await (deps.installSvc ?? installService)(env, io, { quiet: true });
       if (await waitUp(target.localUrl)) {
-        return { mode: installed.kindLabel, logs: installed.logs };
+        return { mode: installed.kindLabel, logs: installed.logs, serviceInstalled: true };
       }
       io.err(
         `Note: ${installed.kindLabel} did not answer in time; starting in the background directly.`,
@@ -405,6 +414,7 @@ export async function startBackgroundDaemon(
   return {
     mode: spawned.pid ? `background PID ${spawned.pid}` : "background",
     logs: logsDir,
+    serviceInstalled: false,
   };
 }
 
@@ -463,7 +473,8 @@ async function setupClients(
     return { connectedNow, alreadyConnected, hints };
   }
 
-  const names = toConnect.map((c) => labelOf(c.id)).join(", ");
+  const names = toConnect.map((c) => labelOf(c)).join(", ");
+  const cliCmd = cliPrefix(env);
   let shouldConnect = false;
   if (opts.yes) {
     shouldConnect = true;
@@ -472,7 +483,7 @@ async function setupClients(
     writePrefs(opts.dataDir, { clientsPrompted: true });
   } else {
     io.out(
-      `  Unconnected clients: ${toConnect.map((c) => c.id).join(", ")} (run "plughive connect <client>" to add)`,
+      `  Unconnected clients: ${toConnect.map((c) => c.id).join(", ")} (run "${cliCmd} connect <client>" to add)`,
     );
     return { connectedNow, alreadyConnected, hints };
   }
@@ -482,10 +493,15 @@ async function setupClients(
   const target = daemonTarget(env);
   const url = `${target.baseUrl.replace(/\/+$/, "")}/mcp`;
   const parsed = new URL(url);
-  const accessKey =
-    target.config.accessKey && (parsed.protocol === "https:" || isThisMachine(parsed.hostname))
-      ? target.config.accessKey
-      : undefined;
+  const hasKey = Boolean(target.config.accessKey);
+  const safeForKey = parsed.protocol === "https:" || isThisMachine(parsed.hostname);
+  if (hasKey && !safeForKey) {
+    io.err(
+      `  Skipped connecting clients: refusing to write PLUGHIVE_ACCESS_KEY over plain HTTP to ${parsed.host}. Use an https:// PLUGHIVE_PUBLIC_URL, or run "${cliCmd} connect <client> --allow-http" on a trusted network.`,
+    );
+    return { connectedNow, alreadyConnected, hints };
+  }
+  const accessKey = hasKey ? target.config.accessKey : undefined;
 
   for (const c of toConnect) {
     try {
@@ -499,7 +515,7 @@ async function setupClients(
         hints.push(restartHint(c.id));
       }
     } catch (e) {
-      io.err(`  Could not connect ${labelOf(c.id)}: ${e instanceof Error ? e.message : String(e)}`);
+      io.err(`  Could not connect ${labelOf(c)}: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
   return { connectedNow, alreadyConnected, hints };
@@ -526,7 +542,7 @@ async function openDashboardForEnv(
     return true;
   }
   io.err(
-    'Could not open a browser automatically. Run "plughive dashboard --print" for the sign-in link.',
+    `Could not open a browser automatically. Run "${cliPrefix(env)} dashboard --print" for the sign-in link.`,
   );
   return false;
 }
@@ -598,18 +614,21 @@ export async function runUp(
       });
 
   if (clientRes.connectedNow.length > 0) {
-    io.out(`✓ Connected: ${clientRes.connectedNow.map((c) => labelOf(c.id)).join(", ")}`);
+    io.out(`✓ Connected: ${clientRes.connectedNow.map((c) => labelOf(c)).join(", ")}`);
   } else if (clientRes.alreadyConnected.length > 0) {
-    io.out(`✓ Connected: ${clientRes.alreadyConnected.map((c) => labelOf(c.id)).join(", ")}`);
+    io.out(`✓ Connected: ${clientRes.alreadyConnected.map((c) => labelOf(c)).join(", ")}`);
   }
 
   let logsDir = join(dataDir, "logs");
+  let transientServiceSkipped = false;
   if (alreadyUp) {
     io.out(`✓ Running on ${target.baseUrl}`);
     // In `plughive init`, still offer login service setup if not installed yet.
     if (isInit && !noService && isLoopbackHost(target.config.bindHost)) {
       const svc = (deps.inspectSvc ?? inspectService)(env);
-      if (!svc.installed && svc.canInstall) {
+      if (!svc.installed && svc.transientPath) {
+        transientServiceSkipped = true;
+      } else if (!svc.installed && svc.canInstall) {
         const wantSvc =
           yes ||
           (io.isTTY &&
@@ -624,22 +643,30 @@ export async function runUp(
             deps,
           });
           logsDir = started.logs;
-          io.out(`✓ Installed ${started.mode}`);
+          io.out(
+            started.serviceInstalled
+              ? `✓ Installed ${started.mode}`
+              : `✓ Running in the background (${started.mode})`,
+          );
         }
       }
     }
   } else {
     const svc = (deps.inspectSvc ?? inspectService)(env);
     let installServiceNow = false;
-    if (!svc.installed && !noService && svc.canInstall && isLoopbackHost(target.config.bindHost)) {
-      if (yes) {
-        installServiceNow = true;
-      } else if (io.isTTY && io.prompt && (isInit || !prefs.servicePrompted)) {
-        installServiceNow = await promptDefaultYes(
-          io,
-          "Start plughive automatically in the background at login?",
-        );
-        writePrefs(dataDir, { servicePrompted: true });
+    if (!svc.installed && !noService && isLoopbackHost(target.config.bindHost)) {
+      if (svc.transientPath) {
+        transientServiceSkipped = true;
+      } else if (svc.canInstall) {
+        if (yes) {
+          installServiceNow = true;
+        } else if (io.isTTY && io.prompt && (isInit || !prefs.servicePrompted)) {
+          installServiceNow = await promptDefaultYes(
+            io,
+            "Start plughive automatically in the background at login?",
+          );
+          writePrefs(dataDir, { servicePrompted: true });
+        }
       }
     }
 
@@ -656,11 +683,22 @@ export async function runUp(
     await openDashboardForEnv(io, env, openFn);
   }
 
+  const cliCmd = cliPrefix(env);
   io.out("");
   io.out(`  MCP endpoint:  ${target.baseUrl}/mcp`);
   io.out(`  Logs:          ${logsDir}`);
   for (const h of clientRes.hints) io.out(`  Next:          ${h}`);
-  io.out("  Commands:      plughive status | plughive dashboard | plughive stop | plughive logs");
+  if (transientServiceSkipped) {
+    io.out(
+      '  Auto-start:    Skipped (running from a temporary npx/dlx cache). Run "npm i -g plughive" or use the Desktop App to start at login.',
+    );
+  }
+  io.out(
+    '  Try asking:    "What tools do you have in plughive? Run setup_plan for what I want to build."',
+  );
+  io.out(
+    `  Commands:      ${cliCmd} status | ${cliCmd} dashboard | ${cliCmd} stop | ${cliCmd} logs`,
+  );
   return EXIT_OK;
 }
 
@@ -747,7 +785,7 @@ export async function runStop(
     const svc = (deps.inspectSvc ?? inspectService)(env);
     if (svc.installed) {
       io.out(
-        '  Note: the login service is still installed (it will start on next login). Run "plughive service uninstall" to remove it.',
+        `  Note: the login service is still installed (it will start on next login). Run "${cliPrefix(env)} service uninstall" to remove it.`,
       );
     }
   }

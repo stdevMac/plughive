@@ -1,10 +1,9 @@
 // src/clients/json-edit.ts
 //
-// Edits one member of a JSON object (`root[section][name]`) as a text splice,
-// so every other byte of the file stays as it was: other keys, their order,
-// the file's indentation and line endings. The input must be strict JSON
-// (RFC 8259, an optional UTF-8 BOM allowed); anything else is refused rather
-// than rewritten.
+// Edits one member of a JSON/JSONC object (`root[section][name]`) as a text
+// splice, so every other byte of the file stays as it was: other keys, their
+// order, comments (`//` and `/* */`), trailing commas, indentation and line
+// endings. Invalid syntax is refused rather than rewritten.
 
 import { ConfigParseError } from "./errors.js";
 
@@ -13,6 +12,8 @@ interface JsonNode {
   start: number;
   end: number;
   members?: JsonMember[];
+  /** Index of a trailing comma after the last member of an object, if present. */
+  trailingComma?: number;
 }
 
 interface JsonMember {
@@ -44,8 +45,25 @@ class JsonScanner {
   private ws(): void {
     while (this.i < this.s.length) {
       const c = this.s.charCodeAt(this.i);
-      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) this.i++;
-      else break;
+      if (c === 0x20 || c === 0x09 || c === 0x0a || c === 0x0d) {
+        this.i++;
+        continue;
+      }
+      // JSONC line comment: // ... to end of line
+      if (c === 0x2f && this.s.charCodeAt(this.i + 1) === 0x2f) {
+        this.i += 2;
+        while (this.i < this.s.length && this.s.charCodeAt(this.i) !== 0x0a) this.i++;
+        continue;
+      }
+      // JSONC block comment: /* ... */
+      if (c === 0x2f && this.s.charCodeAt(this.i + 1) === 0x2a) {
+        this.i += 2;
+        const close = this.s.indexOf("*/", this.i);
+        if (close < 0) this.fail("unterminated block comment");
+        this.i = close + 2;
+        continue;
+      }
+      break;
     }
   }
 
@@ -115,7 +133,13 @@ class JsonScanner {
       this.ws();
       const c = this.s[this.i];
       if (c === ",") {
+        const commaPos = this.i;
         this.i++;
+        this.ws();
+        if (this.s[this.i] === "}") {
+          this.i++;
+          return { kind: "object", start, end: this.i, members, trailingComma: commaPos };
+        }
         continue;
       }
       if (c === "}") {
@@ -141,6 +165,11 @@ class JsonScanner {
       const c = this.s[this.i];
       if (c === ",") {
         this.i++;
+        this.ws();
+        if (this.s[this.i] === "]") {
+          this.i++;
+          return { kind: "array", start, end: this.i };
+        }
         continue;
       }
       if (c === "]") {
@@ -200,6 +229,95 @@ function findMember(node: JsonNode, key: string): JsonMember | undefined {
   return found[0];
 }
 
+/** Strip JSONC comments and trailing commas from a validated JSONC slice for JSON.parse. */
+function stripJsonc(src: string): string {
+  let noComments = "";
+  let i = 0;
+  let inString = false;
+  while (i < src.length) {
+    const ch = src[i] as string;
+    if (inString) {
+      noComments += ch;
+      if (ch === "\\" && i + 1 < src.length) {
+        noComments += src[i + 1] as string;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      noComments += ch;
+      i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const close = src.indexOf("*/", i + 2);
+      i = close < 0 ? src.length : close + 2;
+      continue;
+    }
+    noComments += ch;
+    i++;
+  }
+  // Drop trailing commas before `}` or `]` outside strings.
+  let out = "";
+  i = 0;
+  inString = false;
+  while (i < noComments.length) {
+    const ch = noComments[i] as string;
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < noComments.length) {
+        out += noComments[i + 1] as string;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') inString = false;
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < noComments.length && /\s/.test(noComments[j] as string)) j++;
+      if (noComments[j] === "}" || noComments[j] === "]") {
+        i++;
+        continue;
+      }
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
+function parseJsoncSlice(src: string): unknown {
+  return JSON.parse(stripJsonc(src));
+}
+
+function hasComment(src: string): boolean {
+  return src.includes("//") || src.includes("/*");
+}
+
+/** Index right before `\r\n` or `\n` on the line containing `pos` (or end of string). */
+function lineEndOf(text: string, pos: number): number {
+  const nl = text.indexOf("\n", pos);
+  if (nl < 0) return text.length;
+  return nl > 0 && text[nl - 1] === "\r" ? nl - 1 : nl;
+}
+
 /** Insert `"key": value` as the last member of `obj`. */
 function insertMember(
   text: string,
@@ -214,17 +332,41 @@ function insertMember(
   if (!last) {
     const parentIndent = lineIndent(text, obj.start);
     const childIndent = parentIndent + unit;
+    const inner = text.slice(obj.start + 1, obj.end - 1);
+    if (hasComment(inner)) {
+      const trimmedEnd = inner.replace(/[ \t]*$/, "");
+      const sep = trimmedEnd.endsWith("\n") ? "" : nl;
+      const body = `{${trimmedEnd}${sep}${childIndent}${JSON.stringify(key)}: ${render(value, childIndent, unit, nl)}${nl}${parentIndent}}`;
+      return text.slice(0, obj.start) + body + text.slice(obj.end);
+    }
     const body = `{${nl}${childIndent}${JSON.stringify(key)}: ${render(value, childIndent, unit, nl)}${nl}${parentIndent}}`;
     return text.slice(0, obj.start) + body + text.slice(obj.end);
   }
   const sameLine = !text.slice(obj.start, last.keyStart).includes("\n");
-  if (sameLine) {
+  if (sameLine && !hasComment(text.slice(obj.start, obj.end))) {
     // A one-line object stays one line.
+    if (obj.trailingComma !== undefined) {
+      const piece = ` ${JSON.stringify(key)}: ${JSON.stringify(value)}`;
+      return text.slice(0, obj.trailingComma + 1) + piece + text.slice(obj.trailingComma + 1);
+    }
     const piece = `, ${JSON.stringify(key)}: ${JSON.stringify(value)}`;
     return text.slice(0, last.value.end) + piece + text.slice(last.value.end);
   }
   const indent = lineIndent(text, last.keyStart);
-  const piece = `,${nl}${indent}${JSON.stringify(key)}: ${render(value, indent, unit, nl)}`;
+  const entryText = `${indent}${JSON.stringify(key)}: ${render(value, indent, unit, nl)}`;
+  const endOfLine = lineEndOf(text, last.value.end);
+  if (obj.trailingComma !== undefined) {
+    // Keep any inline comment after the existing trailing comma on the previous member's line.
+    const insertAt = Math.min(endOfLine, obj.end - 1);
+    return `${text.slice(0, insertAt)}${nl}${entryText}${text.slice(insertAt)}`;
+  }
+  const tailOnLine = text.slice(last.value.end, Math.min(endOfLine, obj.end - 1));
+  if (hasComment(tailOnLine)) {
+    // Place the comma before the inline comment and append the new entry on the next line.
+    const insertAt = Math.min(endOfLine, obj.end - 1);
+    return `${text.slice(0, last.value.end)},${text.slice(last.value.end, insertAt)}${nl}${entryText}${text.slice(insertAt)}`;
+  }
+  const piece = `,${nl}${entryText}`;
   return text.slice(0, last.value.end) + piece + text.slice(last.value.end);
 }
 
@@ -237,7 +379,7 @@ export function getJsonSection(text: string, section: string): Record<string, un
   // Null-prototype: a member named "__proto__" is kept as an own property.
   const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const m of sec.value.members ?? [])
-    out[m.key] = JSON.parse(text.slice(m.value.start, m.value.end));
+    out[m.key] = parseJsoncSlice(text.slice(m.value.start, m.value.end));
   return out;
 }
 
@@ -249,7 +391,7 @@ export function getJsonEntry(text: string, section: string, name: string): unkno
   if (!sec || sec.value.kind !== "object") return undefined;
   const entry = findMember(sec.value, name);
   if (!entry) return undefined;
-  return JSON.parse(text.slice(entry.value.start, entry.value.end));
+  return parseJsoncSlice(text.slice(entry.value.start, entry.value.end));
 }
 
 /** `text` with `root[section][name] = value`; everything else unchanged. */
@@ -294,8 +436,45 @@ export function removeJsonEntry(text: string, section: string, name: string): st
   if (!entry) return text;
   const prev = members[idx - 1];
   const next = members[idx + 1];
-  if (prev) return text.slice(0, prev.value.end) + text.slice(entry.value.end);
+  if (prev) {
+    const between = text.slice(prev.value.end, entry.keyStart);
+    if (hasComment(between)) {
+      // Preserve comments between prev and entry: drop entry's own line and any
+      // trailing comma right after entry, keeping prev's inline comment intact.
+      const entryLineStart = text.lastIndexOf("\n", entry.keyStart - 1);
+      const cutStart = entryLineStart >= prev.value.end ? entryLineStart : prev.value.end;
+      const cutStartAdj = cutStart > 0 && text[cutStart - 1] === "\r" ? cutStart - 1 : cutStart;
+      let cutEnd = entry.value.end;
+      if (!next && sec.value.trailingComma !== undefined && sec.value.trailingComma >= cutEnd) {
+        cutEnd = sec.value.trailingComma + 1;
+      } else if (next) {
+        const commaIdx = text.indexOf(",", cutEnd);
+        if (commaIdx >= 0 && commaIdx < next.keyStart) cutEnd = commaIdx + 1;
+      }
+      // If entry was the last member, remove the comma directly after prev so
+      // strict JSON remains valid unless there was already a trailing comma style.
+      if (!next) {
+        const prefix = text.slice(0, prev.value.end);
+        const mid = text.slice(prev.value.end, cutStartAdj).replace(/^(\s*),/, "$1");
+        return prefix + mid + text.slice(cutEnd);
+      }
+      return text.slice(0, cutStartAdj) + text.slice(cutEnd);
+    }
+    return text.slice(0, prev.value.end) + text.slice(entry.value.end);
+  }
   if (next) return text.slice(0, entry.keyStart) + text.slice(next.keyStart);
-  // The only member: leave an empty object.
+  // The only member: leave an empty object (preserving any comments inside it).
+  const beforeEntry = text.slice(sec.value.start + 1, entry.keyStart);
+  const afterEntry = text.slice(entry.value.end, sec.value.end - 1);
+  if (hasComment(beforeEntry) || hasComment(afterEntry)) {
+    const cleanAfter =
+      sec.value.trailingComma !== undefined && sec.value.trailingComma >= entry.value.end
+        ? text.slice(sec.value.trailingComma + 1, sec.value.end - 1)
+        : afterEntry;
+    const lineStart = text.lastIndexOf("\n", entry.keyStart - 1);
+    const keepBefore =
+      lineStart >= sec.value.start + 1 ? text.slice(sec.value.start + 1, lineStart) : "";
+    return `${text.slice(0, sec.value.start)}{${keepBefore}${cleanAfter}}${text.slice(sec.value.end)}`;
+  }
   return `${text.slice(0, sec.value.start)}{}${text.slice(sec.value.end)}`;
 }

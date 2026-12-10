@@ -12,7 +12,7 @@ none set, the daemon listens on `http://127.0.0.1:7777`, keeps its state in
   the environment wins over the file.
 - The `plughive` command does not read `.env`. Export the variables, or run
   `node --env-file=.env dist/src/cli.js start`.
-- Command-line options of `plughive start` (`--port`, `--host`, `--home`)
+- Command-line options of `plughive start` (`--port`, `--host`, `--home`, `--secrets`)
   win over the variables.
 
 [`.env.example`](../.env.example) lists every variable with a short comment.
@@ -30,9 +30,9 @@ none set, the daemon listens on `http://127.0.0.1:7777`, keeps its state in
 
 | Variable | Default | What it does |
 | --- | --- | --- |
-| `PLUGHIVE_ACCESS_KEY` | none | When set, `/mcp`, `/p/*` and `/artifacts/*` need `Authorization: Bearer <key>` or `X-API-Key: <key>`. Must be at least 16 characters on a non-loopback bind. Never accepted in a query string. |
+| `PLUGHIVE_ACCESS_KEY` | none | When set, `/mcp`, `/p/*` and `/artifacts/*` need `Authorization: Bearer <key>` or `X-API-Key: <key>`. Must be at least 16 characters on a non-loopback bind. Never accepted in a query string. `PLUGHIVE_ACCESS_KEY_FILE` reads it from a file (for Docker secrets). |
 | `PLUGHIVE_API_KEY` | none | Older name for `PLUGHIVE_ACCESS_KEY`, still read. |
-| `PLUGHIVE_ADMIN_TOKEN` | generated | Token for the dashboard and `/api`. 24 to 512 characters, and different from the access key. Unset: the daemon creates a random one on first start and keeps it in `<home>/admin-token` (mode 0600). |
+| `PLUGHIVE_ADMIN_TOKEN` | generated | Token for the dashboard and `/api`. 24 to 512 characters, and different from the access key. Unset: the daemon creates a random one on first start and keeps it in `<home>/admin-token` (mode 0600). `PLUGHIVE_ADMIN_TOKEN_FILE` reads it from a file. |
 | `PLUGHIVE_API_KEYS`, `PLUGHIVE_API_KEYS_PATH` | none | Removed. The daemon stops with an error when either is set. Use `PLUGHIVE_ACCESS_KEY`. |
 
 ## State and keys
@@ -41,9 +41,10 @@ none set, the daemon listens on `http://127.0.0.1:7777`, keeps its state in
 | --- | --- | --- |
 | `PLUGHIVE_HOME` | `~/.plughive` | Home folder: databases, artifacts, logs, your packs and settings. |
 | `PLUGHIVE_ROOT` | none | Older name for `PLUGHIVE_HOME`. When both are set, this one wins. |
-| `PLUGHIVE_SECRETS` | `keychain` on macOS, `file` elsewhere | Where saved keys live. `keychain`: the macOS Keychain. `file`: `<home>/secrets.json`, mode 0600. `memory`: lost when the daemon stops (tests). |
-| `PLUGHIVE_SECRETS_PASSPHRASE` | none | With the file store, encrypts `secrets.json` (AES-256-GCM, key from scrypt). Without it the file is plain JSON protected by its mode only. |
-| `PLUGHIVE_KEYCHAIN_SERVICE` | `plughive` | The macOS Keychain service name keys are saved under. Letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. An invalid value stops the daemon from starting. Keys saved under one name are not visible under another. |
+| `PLUGHIVE_SECRETS` | `keychain` on macOS, `keyring` on Windows and desktop Linux, `file` on headless Linux | Where saved keys live. `keychain`: the macOS Keychain. `keyring`: Windows Credential Manager or Linux Secret Service (D-Bus). `file`: `<home>/secrets.json`, mode 0600. `memory`: lost when the daemon stops (tests). On Linux, the chosen backend is persisted in `<home>/secrets-backend` so later starts do not silently switch stores. |
+| `PLUGHIVE_SECRETS_PASSPHRASE` | none | With the file store, encrypts `secrets.json` (AES-256-GCM, key from scrypt). Without it the file is plain JSON protected by its mode only. Required on a non-loopback bind unless `PLUGHIVE_ALLOW_PLAIN_SECRETS=1`. `PLUGHIVE_SECRETS_PASSPHRASE_FILE` reads it from a file. |
+| `PLUGHIVE_ALLOW_PLAIN_SECRETS` | off | `1`: allows starting on a non-loopback bind with an unencrypted `secrets.json` file store. Prefer setting `PLUGHIVE_SECRETS_PASSPHRASE`. |
+| `PLUGHIVE_KEYCHAIN_SERVICE` | `plughive` | The macOS Keychain / OS keyring service name keys are saved under. Letters, digits, `.`, `_` and `-`, up to 64 characters, starting with a letter or digit. An invalid value stops the daemon from starting. Keys saved under one name are not visible under another. |
 | `PLUGHIVE_IMPORT_ROOTS` | none | Folders, comma-separated, that `import_artifact` may copy files from. `~` is expanded. Unset: `import_artifact` refuses every path. |
 | `PLUGHIVE_WEB_DIR` | `web/dist` next to the code | Folder with the built dashboard. |
 
@@ -91,6 +92,7 @@ The names of every key are in [packs.md](packs.md).
 | Variable | Used by | What it does |
 | --- | --- | --- |
 | `PLUGHIVE_NO_DOTENV` | daemon | `1`: do not load `.env`. Set it for tests and service managers. |
+| `PLUGHIVE_DAEMON` | daemon | Set to `1` internally when spawned as a background daemon by `plughive up` / `plughive start --background`. |
 | `PLUGHIVE_URL` | `pnpm smoke`, the Claude Code plugin | Base URL of a running daemon. Default `http://127.0.0.1:7777`. |
 | `PLUGHIVE_KEYCHAIN_TESTS` | test suite | `1`: run the tests that write to the real macOS Keychain. |
 | `HOME` | daemon | Base for `~` in the default home folder and in `PLUGHIVE_IMPORT_ROOTS`. |

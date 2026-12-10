@@ -28,7 +28,9 @@ Commands:
   pack          packs: list, show, consent, enable, disable, reload, settings, add, remove
   cursor-link   print a link that adds the daemon to Cursor
   clients       list MCP clients on this computer and their state
-  connect       add the daemon to a client (claude-code, cursor, codex, ...)
+  connect       add the daemon to a client (claude-code, cursor, vscode, ...)
+  bridge        stdio <-> Streamable HTTP MCP bridge for stdio-only clients
+  skills        list, show and export pack SKILL.md guides
   service       start the daemon at login (install, uninstall, status)
   version       print the version
 
@@ -108,6 +110,11 @@ export async function runCli(argv: string[], ioIn: CliIo = processIo()): Promise
       case "connect":
       case "clients":
         return (await import("./cli/connect.js")).runConnect(command, args, io);
+      case "bridge":
+        return await (await import("./cli/bridge.js")).runBridge(args, io);
+      case "skills":
+      case "skill":
+        return await (await import("./cli/skills.js")).runSkills(args, io);
       case "service":
         return await (await import("./cli/service.js")).runService(args, io);
       case "tools":

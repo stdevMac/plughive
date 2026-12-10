@@ -5,5 +5,5 @@
     "sourceMap": false
   },
   "include": ["src/**/*", "packs/**/*", "tests/**/*", "scripts/**/*", "vitest.config.ts"],
-  "exclude": ["node_modules", "dist", "scripts/e2e-dashboard.ts"]
+  "exclude": ["node_modules", "dist"]
 }

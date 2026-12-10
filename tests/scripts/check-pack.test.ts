@@ -88,12 +88,22 @@ describe("check-pack (M3)", () => {
       expect(problems).toContain(needle);
   });
 
-  it("allows .env.example and checks the real package.json targets", () => {
-    expect(checkPack(pkg, packed(["dist/packs/x/.env.example"]))).toEqual([]);
+  it("allows .env.example and plugin/ files, and checks the real package.json targets", () => {
+    expect(
+      checkPack(
+        pkg,
+        packed([
+          "dist/packs/x/.env.example",
+          "plugin/.claude-plugin/plugin.json",
+          "plugin/skills/plughive/SKILL.md",
+        ]),
+      ),
+    ).toEqual([]);
     const real = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
     const paths = targetsOf(real).map((t) => t.path);
     expect(paths).toContain("dist/src/cli.js");
     expect(paths).toContain("dist/types/src/core/pack-api.d.ts");
+    expect(real.files).toContain("plugin");
     expect(real.scripts.prepack).toMatch(/clean.*build/);
   });
 });

@@ -8,6 +8,8 @@ It serves 37 bundled packs with 177 tools on by default (200 with the
 off-by-default cli-bridge, machines, sandbox and x402 packs) over MCP Streamable HTTP at
 `http://127.0.0.1:7777/mcp`, plus a dashboard for keys, packs and results.
 
+**Website & docs:** [https://plughive.dev](https://plughive.dev) · [Getting Started](docs/getting-started.md) · [Pack Catalog](docs/packs.md) · [Security](docs/security.md)
+
 ## Quickstart
 
 You need Node.js 22 or later. Pick one way to run it.

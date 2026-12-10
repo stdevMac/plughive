@@ -4,6 +4,23 @@ All notable changes are listed here. Versions follow semantic versioning.
 
 ## Unreleased
 
+## 0.2.1
+
+### Security
+
+- Pinned transitive `cross-spawn` to `>=7.1.1 <8` via `pnpm.overrides` to remediate upstream `cross-spawn@7.0.6` advisories (verified with 0 production vulnerabilities on `pnpm audit --prod --audit-level high`).
+
+### Release Highlights (0.2.x)
+
+Since `v0.2.0` was held back by the `cross-spawn` audit gate, `v0.2.1` is the first published `0.2.x` release and ships the full `0.2.0` overhaul:
+
+- **11 MCP clients & built-in `plughive bridge`:** First-class connectors for Claude Code, Claude Desktop (using the built-in stdio ↔ Streamable HTTP bridge with zero third-party `mcp-remote` dependency on permanent installs), Cursor, VS Code, Windsurf, Zed, Codex, OpenCode, Gemini CLI, Antigravity, and Hermes — with comment-preserving JSONC edits, `--access-key-env`, and 1-click Cursor/VS Code install deeplinks.
+- **60-second dashboard onboarding:** In-dashboard 1-click client Connect/Disconnect (loopback-only), inline Goal Plan setup with "Save & Test" API key verification, live SSE agent connection status, persistent hashed `0600` browser sessions, and a streamlined 6-section + Advanced navigation layout.
+- **User-mount OAuth, Pack Skills & Usage Call Log:** `auth: "oauth"` for custom remote HTTP MCP mounts, pack `SKILL.md` guides exposed as `skill://` MCP resources + `plughive skills` CLI, per-profile spend breakdowns (`by_profile`), filterable call logs, and CSV/JSON export.
+- **Security & reliability hardening:** Exclusive `.daemon.lock` and SQLite WAL mode on `jobs.db`, secret redaction across logs and job payloads, constant-time `@noble/curves`/`@noble/hashes` EVM signing in `x402`, LibreOffice/local-engine/archive hardening, desktop boot UX with unified `~/.plughive` home, and runtime `sharp` removal.
+
+See `## 0.2.0` below for the complete itemized changelog.
+
 ## 0.2.0
 
 ### Security

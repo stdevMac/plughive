@@ -270,15 +270,40 @@ export const AMBIGUOUS_NOTE =
   "check the provider before retrying. No other provider was tried.";
 
 function withTimeout<T>(p: Promise<T> | T, ms: number, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    Promise.resolve(p).catch(() => undefined);
+    return Promise.reject(new Error("cancelled"));
+  }
   let timer: NodeJS.Timeout | undefined;
+  let onAbort: (() => void) | undefined;
   return Promise.race([
     Promise.resolve(p),
     new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("probe timed out")), ms);
       timer.unref?.();
-      signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+      onAbort = () => reject(new Error("cancelled"));
+      signal.addEventListener("abort", onAbort, { once: true });
     }),
-  ]).finally(() => clearTimeout(timer));
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  });
+}
+
+async function mapConcurrent<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const out: R[] = new Array(items.length);
+  let next = 0;
+  const worker = async (): Promise<void> => {
+    for (let i = next++; i < items.length; i = next++) {
+      out[i] = await fn(items[i] as T, i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return out;
 }
 
 function parseRetryAfter(value: string | null, now: number): number | null {
@@ -527,22 +552,29 @@ export class CapabilityRouter implements HostCapabilities {
       caller: caller.pack,
       ...(caller.progress ? { progress: caller.progress } : {}),
     };
+    const configuredFlags = await mapConcurrent(candidates, LIST_CONCURRENCY, (e) => {
+      const ctx = this.contextFor(e, callCtx, `provider:${capability}`, {});
+      return this.probeConfigured(e, ctx, signal);
+    });
     const configured: Entry[] = [];
     const unconfigured: Entry[] = [];
-    for (const e of candidates) {
-      const ctx = this.contextFor(e, callCtx, `provider:${capability}`, {});
-      if (await this.probeConfigured(e, ctx, signal)) configured.push(e);
+    for (let i = 0; i < candidates.length; i++) {
+      const e = candidates[i] as Entry;
+      if (configuredFlags[i]) configured.push(e);
       else unconfigured.push(e);
     }
     if (signal.aborted) throw new Error(`${capability} was cancelled`);
 
     let ready = configured;
     if (model !== undefined && runOpts.provider === undefined) {
-      const serving: Entry[] = [];
-      for (const e of configured) {
+      const modelLists = await mapConcurrent(configured, LIST_CONCURRENCY, (e) => {
         const ctx = this.contextFor(e, callCtx, `provider:${capability}`, {});
-        const models = await this.probeModels(e, ctx, signal);
-        if (models?.includes(model)) serving.push(e);
+        return this.probeModels(e, ctx, signal);
+      });
+      if (signal.aborted) throw new Error(`${capability} was cancelled`);
+      const serving: Entry[] = [];
+      for (let i = 0; i < configured.length; i++) {
+        if (modelLists[i]?.includes(model)) serving.push(configured[i] as Entry);
       }
       if (serving.length === 0) {
         throw new CapabilityError(
@@ -840,8 +872,19 @@ export class CapabilityRouter implements HostCapabilities {
     }
     if (err instanceof CapabilityError) {
       const status = err.status ?? attempt.lastStatus;
+      if (attempt.accepted || attempt.ambiguous) {
+        // A metered non-GET request was accepted or ended ambiguously (5xx,
+        // timeout, reset): never fall back even if the provider marked the
+        // CapabilityError retryable, so a paid job cannot be double-billed.
+        return {
+          retryable: false,
+          rateLimited: status === 429,
+          retryAfterMs: err.retryAfterMs ?? attempt.retryAfterMs,
+          ambiguous: attempt.ambiguous && !attempt.accepted,
+        };
+      }
       return {
-        // The provider's own verdict wins: retryable asserts no job was accepted.
+        // The provider's own verdict wins when no metered request is accepted or ambiguous.
         retryable: err.retryable,
         rateLimited: status === 429,
         retryAfterMs: err.retryAfterMs ?? attempt.retryAfterMs,
@@ -887,7 +930,9 @@ export class CapabilityRouter implements HostCapabilities {
     if (err instanceof CapabilityError) {
       // Kept as is for its code and flags, but a provider may have put a key
       // or a signed URL in the text.
-      err.message = this.redact(err.message);
+      const clean = this.redact(err.message);
+      err.message =
+        ambiguous && !clean.includes(AMBIGUOUS_NOTE) ? `${clean} ${AMBIGUOUS_NOTE}` : clean;
       return err;
     }
     const message = this.redact(err instanceof Error ? err.message : String(err));

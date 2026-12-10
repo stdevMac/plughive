@@ -549,4 +549,97 @@ describe("CapabilityRouter", () => {
       }),
     );
   });
+
+  it("enforces !attempt.ambiguous on metered POST 5xx even when provider throws retryable CapabilityError", async () => {
+    const first = provider("a", {
+      id: "a",
+      priority: 50,
+      run: (obs) => {
+        obs.onRequest?.({ method: "POST" });
+        obs.onResponse?.({ method: "POST", status: 502, headers: new Headers() });
+        throw new CapabilityError("upstream 502", { retryable: true, status: 502 });
+      },
+    });
+    const second = provider("b", { id: "b", priority: 10 });
+    router.registerPack("a", "builtin", [first]);
+    router.registerPack("b", "builtin", [second]);
+    await expect(run()).rejects.toThrow(/check the provider before retrying/i);
+    expect(second.calls).toBe(0);
+  });
+
+  it("probes isConfigured() and models() in parallel in run() and cleans up abort listeners", async () => {
+    let activeConfig = 0;
+    let maxActiveConfig = 0;
+    let activeModels = 0;
+    let maxActiveModels = 0;
+    const makeSlow = (id: string, modelName: string): ProviderBinding => ({
+      def: {
+        capability: "image.generate",
+        id,
+        priority: 10,
+        isConfigured: async () => {
+          activeConfig++;
+          maxActiveConfig = Math.max(maxActiveConfig, activeConfig);
+          await new Promise((r) => setTimeout(r, 30));
+          activeConfig--;
+          return true;
+        },
+        models: async () => {
+          activeModels++;
+          maxActiveModels = Math.max(maxActiveModels, activeModels);
+          await new Promise((r) => setTimeout(r, 30));
+          activeModels--;
+          return [modelName];
+        },
+        run: async () => ({
+          artifacts: [{ id: "img_1", url: "http://x/1", mime: "image/png" }],
+          model: modelName,
+          provider: id,
+        }),
+      },
+      context: () => ({}) as never,
+    });
+    router.registerPack("p1", "builtin", [makeSlow("p1", "m1")]);
+    router.registerPack("p2", "builtin", [makeSlow("p2", "m2")]);
+    router.registerPack("p3", "builtin", [makeSlow("p3", "m3")]);
+
+    const ac = new AbortController();
+    let listeners = 0;
+    const origAdd = ac.signal.addEventListener.bind(ac.signal);
+    const origRemove = ac.signal.removeEventListener.bind(ac.signal);
+    vi.spyOn(ac.signal, "addEventListener").mockImplementation(((
+      ...args: Parameters<typeof origAdd>
+    ) => {
+      listeners++;
+      return origAdd(...args);
+    }) as typeof origAdd);
+    vi.spyOn(ac.signal, "removeEventListener").mockImplementation(((
+      ...args: Parameters<typeof origRemove>
+    ) => {
+      listeners--;
+      return origRemove(...args);
+    }) as typeof origRemove);
+
+    const out = (await router.run(
+      "image.generate",
+      { prompt: "x", model: "m2" },
+      {},
+      { pack: "t", tool: "t", depth: 0, signal: ac.signal },
+    )) as { provider: string };
+    expect(out.provider).toBe("p2");
+    expect(maxActiveConfig).toBeGreaterThanOrEqual(2);
+    expect(maxActiveModels).toBeGreaterThanOrEqual(2);
+    expect(listeners).toBe(0);
+
+    // Already-aborted signal rejects immediately without running providers.
+    ac.abort();
+    await expect(
+      router.run(
+        "image.generate",
+        { prompt: "x" },
+        {},
+        { pack: "t", tool: "t", depth: 0, signal: ac.signal },
+      ),
+    ).rejects.toThrow(/cancelled/);
+  });
 });

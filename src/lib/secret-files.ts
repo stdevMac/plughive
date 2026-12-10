@@ -62,3 +62,23 @@ export function applySecretFiles(env: NodeJS.ProcessEnv): void {
     delete env[fileVar];
   }
 }
+
+/**
+ * Returns a local copy of `env` with each credential loaded from its _FILE
+ * variant when the variable itself is unset or empty, without writing the
+ * secret values into `env` (e.g. `process.env`). Removes the `_FILE` pointer
+ * variables from both the returned copy and `env` so child processes never
+ * inherit them.
+ */
+export function resolveSecretFiles(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const copy: NodeJS.ProcessEnv = { ...env };
+  for (const name of SECRET_FILE_VARS) {
+    const fileVar = `${name}_FILE`;
+    const path = env[fileVar]?.trim();
+    if (!path) continue;
+    if (!copy[name]?.trim()) copy[name] = readSecretFile(name, path);
+    delete copy[fileVar];
+    delete env[fileVar];
+  }
+  return copy;
+}

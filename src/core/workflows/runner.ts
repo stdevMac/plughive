@@ -110,6 +110,43 @@ class StepFailure extends Error {
 }
 
 class Cancelled extends Error {}
+class SiblingAborted extends Error {}
+
+function linkAbort(parent: AbortSignal): { ac: AbortController; unlink: () => void } {
+  const ac = new AbortController();
+  if (parent.aborted) {
+    ac.abort(parent.reason);
+    return { ac, unlink: () => undefined };
+  }
+  const onAbort = () => ac.abort(parent.reason);
+  parent.addEventListener("abort", onAbort, { once: true });
+  return { ac, unlink: () => parent.removeEventListener("abort", onAbort) };
+}
+
+function raceAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  outerSignal: AbortSignal,
+): Promise<T> {
+  if (signal.aborted) {
+    promise.catch(() => undefined);
+    return Promise.reject(outerSignal.aborted ? new Cancelled() : new SiblingAborted());
+  }
+  let onAbort: (() => void) | undefined;
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      onAbort = () => {
+        // Swallow any later rejection from the orphaned call after sibling abort.
+        promise.catch(() => undefined);
+        reject(outerSignal.aborted ? new Cancelled() : new SiblingAborted());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }),
+  ]).finally(() => {
+    if (onAbort) signal.removeEventListener("abort", onAbort);
+  });
+}
 
 const ARTIFACT_ID = /^[a-z]{3}_[A-Za-z0-9]{6,64}$/;
 
@@ -243,8 +280,9 @@ export async function runRecipe(
     available,
   });
 
-  const checkAlive = () => {
+  const checkAlive = (signal: AbortSignal = ctx.signal) => {
     if (ctx.signal.aborted) throw new Cancelled();
+    if (signal.aborted) throw new SiblingAborted();
   };
 
   const isPaid = opts.paid ?? ((s: CompiledStep) => s.kind === "capability" || s.paid === true);
@@ -253,8 +291,9 @@ export async function runRecipe(
     step: CompiledStep,
     scope: EvalScope,
     state?: { called: boolean },
+    signal: AbortSignal = ctx.signal,
   ): Promise<unknown> => {
-    checkAlive();
+    checkAlive(signal);
     switch (step.kind) {
       case "set":
         return resolveValue(step.value as never, scope, limits);
@@ -272,16 +311,20 @@ export async function runRecipe(
         if (text.length > WORKFLOW_LIMITS.maxArgsBytes * 4) {
           throw new Error("the content to save is too large");
         }
-        const ref = await ctx.library.save({
-          kind: save.kind,
-          mime: save.mime,
-          bytes: new TextEncoder().encode(text),
-          meta: {
-            workflow: recipe.name,
-            step: step.id,
-            ...(save.name ? { name: save.name } : {}),
-          },
-        });
+        const ref = await raceAbort(
+          ctx.library.save({
+            kind: save.kind,
+            mime: save.mime,
+            bytes: new TextEncoder().encode(text),
+            meta: {
+              workflow: recipe.name,
+              step: step.id,
+              ...(save.name ? { name: save.name } : {}),
+            },
+          }),
+          signal,
+          ctx.signal,
+        );
         return { id: ref.id, url: ref.url, mime: ref.mime };
       }
       case "tool":
@@ -292,11 +335,12 @@ export async function runRecipe(
         }
         const target = step.target as string;
         if (state) state.called = true;
-        const result =
+        const call =
           step.kind === "tool"
-            ? await ctx.tools.call(target, args as Record<string, unknown>)
-            : await ctx.capabilities.run(target as never, args as never);
-        checkAlive();
+            ? ctx.tools.call(target, args as Record<string, unknown>)
+            : ctx.capabilities.run(target as never, args as never);
+        const result = await raceAbort(call, signal, ctx.signal);
+        checkAlive(signal);
         if (step.parse !== "json") return result;
         const text =
           typeof result === "string"
@@ -318,12 +362,14 @@ export async function runRecipe(
     step: CompiledStep,
     scope: EvalScope,
     record: StepRecord,
+    signal: AbortSignal = ctx.signal,
   ): Promise<unknown> => {
     const state = { called: false };
     try {
-      return await callOnce(step, scope, state);
+      return await callOnce(step, scope, state, signal);
     } catch (err) {
       if (err instanceof Cancelled || ctx.signal.aborted) throw new Cancelled();
+      if (err instanceof SiblingAborted || signal.aborted) throw new SiblingAborted();
       const message = err instanceof Error ? err.message : String(err);
       if (step.onError === "continue") {
         record.status = "continued";
@@ -350,10 +396,11 @@ export async function runRecipe(
         record.status = "fallback";
         record.note = appendNote(record.note, `failed (${message.slice(0, 200)}); used ${fb.id}`);
         try {
-          const out = await callOnce(fb, scope);
+          const out = await callOnce(fb, scope, undefined, signal);
           return out;
         } catch (e2) {
           if (e2 instanceof Cancelled || ctx.signal.aborted) throw new Cancelled();
+          if (e2 instanceof SiblingAborted || signal.aborted) throw new SiblingAborted();
           throw new StepFailure(fb, e2);
         }
       }
@@ -370,13 +417,17 @@ export async function runRecipe(
       outputs[step.onError.fallback.id] = capped;
     }
     for (const a of collectArtifacts(value).values()) {
-      record.artifacts.push(a.id);
+      if (!record.artifacts.includes(a.id)) record.artifacts.push(a.id);
       if (!artifacts.has(a.id)) artifacts.set(a.id, { ...a, step: step.id });
     }
   };
 
-  const runStep = async (step: CompiledStep, label: string): Promise<void> => {
-    checkAlive();
+  const runStep = async (
+    step: CompiledStep,
+    label: string,
+    signal: AbortSignal = ctx.signal,
+  ): Promise<void> => {
+    checkAlive(signal);
     const started = Date.now();
     const record: StepRecord = {
       id: step.id,
@@ -394,15 +445,19 @@ export async function runRecipe(
       }
       if (step.kind === "group") {
         ctx.progress(fraction(step.position, total), label);
-        let firstFailure: unknown = null;
-        await pool(step.children, step.concurrency, async (child) => {
-          try {
-            await runStep(child, label);
-          } catch (e) {
-            if (firstFailure === null) firstFailure = e;
-          }
-        });
-        if (firstFailure !== null) throw firstFailure;
+        const { ac: groupAc, unlink } = linkAbort(signal);
+        try {
+          await pool(step.children, step.concurrency, async (child) => {
+            try {
+              await runStep(child, label, groupAc.signal);
+            } catch (e) {
+              groupAc.abort();
+              throw e;
+            }
+          });
+        } finally {
+          unlink();
+        }
         const value: Record<string, unknown> = {};
         for (const c of step.children)
           if (Object.hasOwn(outputs, c.id)) value[c.id] = outputs[c.id];
@@ -426,26 +481,75 @@ export async function runRecipe(
         }
         record.items = items.length;
         let done = 0;
-        const values = await pool(items, step.concurrency, async (item, index) => {
-          const out = await attempt(step, scopeFor({ as: step.as, item, index }), record);
-          done++;
-          ctx.progress(
-            fraction(step.position + done / Math.max(1, items.length), total),
-            `${label} (${done} of ${items.length})`,
-          );
-          return out;
-        });
+        const itemRecords: Array<StepRecord | undefined> = new Array(items.length);
+        const itemArtifacts: Array<
+          Map<string, { id: string; mime?: string; url?: string }> | undefined
+        > = new Array(items.length);
+        const { ac: loopAc, unlink } = linkAbort(signal);
+        let values: unknown[];
+        try {
+          values = await pool(items, step.concurrency, async (item, index) => {
+            const itemRecord: StepRecord = {
+              id: step.id,
+              title: step.title,
+              status: "ok",
+              ms: 0,
+              artifacts: [],
+            };
+            try {
+              const out = await attempt(
+                step,
+                scopeFor({ as: step.as, item, index }),
+                itemRecord,
+                loopAc.signal,
+              );
+              itemRecords[index] = itemRecord;
+              itemArtifacts[index] = collectArtifacts(out);
+              done++;
+              ctx.progress(
+                fraction(step.position + done / Math.max(1, items.length), total),
+                `${label} (${done} of ${items.length})`,
+              );
+              return out;
+            } catch (e) {
+              loopAc.abort();
+              throw e;
+            }
+          });
+        } catch (e) {
+          // Preserve artifacts already produced by completed iterations in FailureDetail.
+          for (const found of itemArtifacts) {
+            if (!found) continue;
+            for (const a of found.values()) {
+              if (!record.artifacts.includes(a.id)) record.artifacts.push(a.id);
+              if (!artifacts.has(a.id)) artifacts.set(a.id, { ...a, step: step.id });
+            }
+          }
+          throw e;
+        } finally {
+          unlink();
+        }
+        let sawFallback = false;
+        let sawContinued = false;
+        for (const itemRecord of itemRecords) {
+          if (!itemRecord) continue;
+          if (itemRecord.status === "fallback") sawFallback = true;
+          else if (itemRecord.status === "continued") sawContinued = true;
+          if (itemRecord.note) record.note = appendNote(record.note, itemRecord.note);
+        }
+        if (sawFallback) record.status = "fallback";
+        else if (sawContinued) record.status = "continued";
         keep(step, values, record);
       } else {
         ctx.progress(fraction(step.position, total), label);
-        const value = await attempt(step, scope, record);
+        const value = await attempt(step, scope, record, signal);
         if (value !== null || record.status !== "continued") keep(step, value, record);
       }
       record.ms = Date.now() - started;
       records.push(record);
     } catch (e) {
       record.ms = Date.now() - started;
-      if (e instanceof Cancelled) throw e;
+      if (e instanceof Cancelled || e instanceof SiblingAborted) throw e;
       record.status = "failed";
       const failure = e instanceof StepFailure ? e : new StepFailure(step, e);
       record.error = failure.message.slice(0, 1000);
@@ -514,7 +618,13 @@ function failureError(
       artifacts: r.artifacts,
       ...(r.note ? { note: r.note } : {}),
     })),
-    failed: failed ? { id: failed.id, error: failed.error } : null,
+    failed: failed
+      ? {
+          id: failed.id,
+          error: failed.error,
+          ...(failed.artifacts.length ? { artifacts: failed.artifacts } : {}),
+        }
+      : null,
   });
   if (detail.length > WORKFLOW_LIMITS.maxFailureDetailChars) {
     detail = `${detail.slice(0, WORKFLOW_LIMITS.maxFailureDetailChars)}...`;

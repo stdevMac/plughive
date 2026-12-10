@@ -91,7 +91,9 @@ const short = (text: string, max = 500) => (text.length > max ? `${text.slice(0,
 
 export class TriggerService {
   private timer: NodeJS.Timeout | null = null;
+  private stopped = false;
   private callbacking = false;
+  private inFlightTick: Promise<void> | null = null;
   private readonly now: () => number;
   private readonly sending = new Set<Promise<void>>();
   /** Jobs each trigger started that may not have finished yet. */
@@ -111,6 +113,7 @@ export class TriggerService {
 
   start(): void {
     if (this.timer) return;
+    this.stopped = false;
     this.deps.store.failInterruptedCallbacks();
     const every = this.deps.tickMs ?? DEFAULT_TICK_MS;
     this.timer = setInterval(() => void this.tick(), every);
@@ -119,9 +122,10 @@ export class TriggerService {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
-    await Promise.allSettled([...this.sending]);
+    await Promise.allSettled([...(this.inFlightTick ? [this.inFlightTick] : []), ...this.sending]);
   }
 
   /**
@@ -131,20 +135,29 @@ export class TriggerService {
    * long enough for them to be skipped as missed.
    */
   async tick(): Promise<void> {
+    if (this.stopped) return;
+    const run = (async () => {
+      try {
+        this.runDue();
+        this.deps.store.pruneReplay(this.now() - 24 * 60 * 60_000);
+      } catch (e) {
+        this.warnTick(e);
+      }
+      if (this.stopped || this.callbacking) return;
+      this.callbacking = true;
+      try {
+        await this.sendCallbacks();
+      } catch (e) {
+        this.warnTick(e);
+      } finally {
+        this.callbacking = false;
+      }
+    })();
+    this.inFlightTick = run;
     try {
-      this.runDue();
-      this.deps.store.pruneReplay(this.now() - 24 * 60 * 60_000);
-    } catch (e) {
-      this.warnTick(e);
-    }
-    if (this.callbacking) return;
-    this.callbacking = true;
-    try {
-      await this.sendCallbacks();
-    } catch (e) {
-      this.warnTick(e);
+      await run;
     } finally {
-      this.callbacking = false;
+      if (this.inFlightTick === run) this.inFlightTick = null;
     }
   }
 
@@ -270,6 +283,7 @@ export class TriggerService {
   async sendCallbacks(): Promise<void> {
     const inFlight = new Set<Promise<void>>();
     for (const run of this.deps.store.pendingCallbacks()) {
+      if (this.stopped) break;
       const job = run.jobId ? this.deps.tasks.get(run.jobId) : null;
       if (job && !isTerminal(job.status)) continue;
       if (!this.deps.store.claimCallback(run.id)) continue;

@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { applySecretFiles } from "../../src/lib/secret-files.js";
+import { applySecretFiles, resolveSecretFiles } from "../../src/lib/secret-files.js";
 
 let dir: string;
 beforeEach(() => {
@@ -57,5 +57,28 @@ describe("applySecretFiles", () => {
       expect(() => applySecretFiles(env)).toThrow(msg);
       expect(env.PLUGHIVE_ACCESS_KEY).toBeUndefined();
     }
+  });
+});
+
+describe("resolveSecretFiles", () => {
+  it("loads _FILE secrets into a local copy without writing values into the source env", () => {
+    writeFileSync(join(dir, "key"), "access-key-local-only\n");
+    writeFileSync(join(dir, "pass"), "passphrase-local-only");
+    const env: NodeJS.ProcessEnv = {
+      PLUGHIVE_ACCESS_KEY_FILE: join(dir, "key"),
+      PLUGHIVE_SECRETS_PASSPHRASE_FILE: join(dir, "pass"),
+      OTHER_VAR: "keep",
+    };
+    const resolved = resolveSecretFiles(env);
+    expect(resolved.PLUGHIVE_ACCESS_KEY).toBe("access-key-local-only");
+    expect(resolved.PLUGHIVE_SECRETS_PASSPHRASE).toBe("passphrase-local-only");
+    expect(resolved.OTHER_VAR).toBe("keep");
+    expect(resolved.PLUGHIVE_ACCESS_KEY_FILE).toBeUndefined();
+    expect(resolved.PLUGHIVE_SECRETS_PASSPHRASE_FILE).toBeUndefined();
+    // Source env never receives the raw secret values, and _FILE pointers are cleared.
+    expect(env.PLUGHIVE_ACCESS_KEY).toBeUndefined();
+    expect(env.PLUGHIVE_SECRETS_PASSPHRASE).toBeUndefined();
+    expect(env.PLUGHIVE_ACCESS_KEY_FILE).toBeUndefined();
+    expect(env.PLUGHIVE_SECRETS_PASSPHRASE_FILE).toBeUndefined();
   });
 });

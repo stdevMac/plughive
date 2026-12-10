@@ -55,6 +55,7 @@ export interface UsageSummary {
   by_tool: Array<{ tool: string; calls: number; cost_usd: number }>;
   by_vendor: Array<{ vendor: string; calls: number; cost_usd: number }>;
   by_capability: Array<{ capability: string; calls: number; cost_usd: number }>;
+  by_profile: Array<{ profile: string; calls: number; errors: number; cost_usd: number }>;
   rate_limits: VendorRateLimitState[];
 }
 
@@ -375,6 +376,24 @@ export class UsageLedger {
       )
       .all(...capFilter.params) as Array<{ capability: string; calls: number; cost_usd: number }>;
 
+    const profileFilter = buildFilter(opts.since, null);
+    const byProfile = this.db
+      .prepare(
+        `SELECT COALESCE(profile, 'default') AS profile,
+                COUNT(*) AS calls,
+                SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors,
+                COALESCE(SUM(cost_usd), 0) AS cost_usd
+         FROM usage_events ${profileFilter.clause}
+         GROUP BY COALESCE(profile, 'default')
+         ORDER BY cost_usd DESC, calls DESC LIMIT 50`,
+      )
+      .all(...profileFilter.params) as Array<{
+      profile: string;
+      calls: number;
+      errors: number;
+      cost_usd: number;
+    }>;
+
     return {
       total_calls: totals.total_calls,
       ok_calls: totals.ok_calls,
@@ -385,8 +404,35 @@ export class UsageLedger {
       by_tool: byTool,
       by_vendor: byVendor,
       by_capability: byCapability,
+      by_profile: byProfile,
       rate_limits: this.listRateLimits(),
     };
+  }
+
+  /**
+   * Delete old usage_events rows beyond `retentionMs` and/or `maxRows`
+   * (keeping the newest rows). Returns the number of deleted rows.
+   */
+  prune(opts: { retentionMs?: number; maxRows?: number; now?: number } = {}): number {
+    const now = opts.now ?? Date.now();
+    let removed = 0;
+    if (opts.retentionMs !== undefined && opts.retentionMs >= 0) {
+      const cutoff = new Date(now - opts.retentionMs).toISOString();
+      removed += this.db
+        .prepare("DELETE FROM usage_events WHERE created_at < ?")
+        .run(cutoff).changes;
+    }
+    if (opts.maxRows !== undefined && opts.maxRows >= 0) {
+      const keep = Math.floor(opts.maxRows);
+      removed += this.db
+        .prepare(
+          `DELETE FROM usage_events WHERE id IN (
+             SELECT id FROM usage_events ORDER BY created_at DESC, id DESC LIMIT -1 OFFSET ?
+           )`,
+        )
+        .run(keep).changes;
+    }
+    return removed;
   }
 
   /**

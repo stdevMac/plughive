@@ -297,4 +297,37 @@ describe("D-M6: webhook secrets reach the redactor", () => {
     expect(seen).toEqual([secret, rotated]);
     db.close();
   });
+
+  it("stop() awaits in-flight callbacks before returning so DBs can close safely", async () => {
+    const s = setup();
+    const t = s.cron("* * * * *", {
+      callback: { type: "webhook", url: "https://hooks.example.com/drain" },
+    });
+    s.clock.now = Date.parse("2026-03-10T10:01:05Z");
+    s.service.runDue();
+    (s.jobs.get("job_1") as TaskJob).status = "succeeded";
+    let release = () => {};
+    s.net.gate = new Promise<void>((r) => {
+      release = r;
+    });
+
+    const tickPromise = s.service.tick();
+    await Promise.resolve();
+    expect(s.sent).toHaveLength(1);
+
+    let stopped = false;
+    const stopPromise = s.service.stop().then(() => {
+      stopped = true;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(stopped).toBe(false);
+
+    release();
+    await stopPromise;
+    await tickPromise;
+    expect(stopped).toBe(true);
+    expect(s.service.store.runs(t.id)[0]?.callbackState).toBe("sent");
+    // Safe to close DB now that stop() drained in-flight callbacks.
+    s.db.close();
+  });
 });

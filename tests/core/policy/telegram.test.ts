@@ -108,8 +108,11 @@ describe("Telegram approvals", () => {
     rmSync(home, { recursive: true, force: true });
   });
 
-  const enable = (chats: string[] = ["42"]) =>
-    writePolicy(home, { version: 1, telegram: { enabled: true, allowed_chat_ids: chats } });
+  const enable = (chats: string[] = ["42"], users: number[] = []) =>
+    writePolicy(home, {
+      version: 1,
+      telegram: { enabled: true, allowed_chat_ids: chats, allowed_user_ids: users },
+    });
 
   it("is off by default: no poll, no message", async () => {
     expect(await bot.pollOnce(0)).toBe(false);
@@ -120,7 +123,7 @@ describe("Telegram approvals", () => {
   });
 
   it("sends each new request to the allowed chats with Approve and Deny buttons", async () => {
-    enable(["42", "-1001"]);
+    enable(["42", "-1001"], [7]);
     gate.cache.invalidate();
     bot.start();
     const a = request(2);
@@ -211,6 +214,62 @@ describe("Telegram approvals", () => {
     gate.approvals.decide(a.id, "approved", "dashboard", TTL);
     await until(() => logs.some((l) => l.includes("could not update")));
     expect(logs.join("\n")).not.toContain("SECRET");
+  });
+
+  it("requires non-empty allowed_user_ids whenever any allowed_chat_ids entry is negative (group chat)", async () => {
+    expect(() =>
+      writePolicy(home, {
+        version: 1,
+        telegram: { enabled: true, allowed_chat_ids: ["-100123456"], allowed_user_ids: [] },
+      }),
+    ).toThrow(/allowed_user_ids/);
+
+    // Valid when allowed_user_ids is non-empty: only listed users can decide in the group.
+    enable(["-100123456"], [7]);
+    gate.cache.invalidate();
+    const a = request(10);
+    expect(await bot.handleUpdate(stranger2(-100123456, `approve:${a.id}`), TOKEN)).toBe("ignored");
+    expect(gate.approvals.get(a.id)?.status).toBe("pending");
+    expect(await bot.handleUpdate(press(-100123456, `approve:${a.id}`, 11), TOKEN)).toBe(
+      "approved",
+    );
+    expect(gate.approvals.get(a.id)?.status).toBe("approved");
+
+    // Defense-in-depth: even if policy state were mocked with a negative chat and empty users, ignore it.
+    const fakeGate = {
+      approvals: gate.approvals,
+      approvalUrl: (id: string) => gate.approvalUrl(id),
+      policy: () => ({
+        ok: true as const,
+        exists: true,
+        policy: {
+          version: 1 as const,
+          caps: [],
+          rules: {
+            auto_approve_under_usd: null,
+            always_ask_tools: [],
+            always_ask_providers: [],
+            ask_before_destructive: false,
+            ask_before_sending: true,
+            max_sends_per_hour: null,
+            approve_in_chat: false,
+          },
+          profiles: {},
+          approval_ttl_minutes: 30,
+          telegram: { enabled: true, allowed_chat_ids: ["-100123456"], allowed_user_ids: [] },
+        },
+      }),
+    };
+    const strictBot = new TelegramApprover({
+      gate: fakeGate,
+      token: async () => TOKEN,
+      fetch: fakeFetch,
+    });
+    const b = request(11);
+    expect(await strictBot.handleUpdate(press(-100123456, `approve:${b.id}`, 12), TOKEN)).toBe(
+      "ignored",
+    );
+    expect(gate.approvals.get(b.id)?.status).toBe("pending");
   });
 });
 

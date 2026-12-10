@@ -540,3 +540,91 @@ describe("result size cap (jobs.db bloat)", () => {
     expect(Buffer.byteLength(row.result_json, "utf8")).toBeLessThan(500);
   });
 });
+
+describe("terminal status guards, bounded drain, and value redaction", () => {
+  let dir: string;
+  let db: Database.Database;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "plughive-jobs-hardening-"));
+    db = new Database(join(dir, "q.db"));
+  });
+  afterEach(() => {
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("setPhase and setProgress never overwrite cancelled or terminal jobs", () => {
+    const q = new JobQueue({ db, concurrency: 1 });
+    const id = q.enqueue("t", {});
+    q.setProgress(id, 0.25);
+    expect(q.get(id)?.progress).toBe(0.25);
+
+    expect(q.cancel(id)).toBe(true);
+    expect(q.get(id)?.status).toBe("cancelled");
+
+    // A racing handler calling setPhase/setProgress must not clobber cancelled.
+    q.setPhase(id, "downloading");
+    q.setProgress(id, 0.9);
+    expect(q.get(id)?.status).toBe("cancelled");
+    expect(q.get(id)?.progress).toBe(0.25);
+
+    // Unknown job ids still throw.
+    expect(() => q.setPhase("job_missing", "running")).toThrow(/job not found/);
+    expect(() => q.setProgress("job_missing", 0.5)).toThrow(/job not found/);
+  });
+
+  it("stopWorker aborts running jobs and awaits active handlers before returning", async () => {
+    const q = new JobQueue({ db, concurrency: 1 });
+    let startedResolve!: () => void;
+    const started = new Promise<void>((r) => {
+      startedResolve = r;
+    });
+    let aborted = false;
+    let finished = false;
+    q.register("slow", async (_input, execution) => {
+      startedResolve();
+      await new Promise<void>((resolve) => {
+        execution.signal?.addEventListener(
+          "abort",
+          () => {
+            aborted = true;
+            setTimeout(() => {
+              finished = true;
+              resolve();
+            }, 30);
+          },
+          { once: true },
+        );
+      });
+      return { ok: true };
+    });
+    const id = q.enqueue("slow", {});
+    q.startWorker({ intervalMs: 5 });
+    await started;
+
+    await q.stopWorker({ drainMs: 1000 });
+    expect(aborted).toBe(true);
+    expect(finished).toBe(true);
+    expect(q.get(id)?.status).toBe("cancelled");
+  });
+
+  it("redacts registered secret values from stored input_json and checkpoint_json", () => {
+    const secret = "sk-secret-value-for-jobs-987654";
+    const redactor = {
+      redact: (s: string) => s.replaceAll(secret, "[redacted]"),
+      redactDeep: <T>(v: T): T => JSON.parse(JSON.stringify(v).replaceAll(secret, "[redacted]")),
+    };
+    const q = new JobQueue({ db, concurrency: 1, redactor });
+    const id = q.enqueue("run", { prompt: `use ${secret}`, note: { nested: secret } });
+    q.mergeCheckpoint(id, { cursor: `tok=${secret}` });
+
+    const row = db
+      .prepare("SELECT input_json, checkpoint_json, input_redacted FROM jobs WHERE id = ?")
+      .get(id) as { input_json: string; checkpoint_json: string; input_redacted: number };
+    expect(row.input_json).not.toContain(secret);
+    expect(row.input_json).toContain("[redacted]");
+    expect(row.input_redacted).toBe(1);
+    expect(row.checkpoint_json).not.toContain(secret);
+    expect(row.checkpoint_json).toContain("[redacted]");
+  });
+});

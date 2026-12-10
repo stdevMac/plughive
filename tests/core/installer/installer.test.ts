@@ -495,6 +495,113 @@ describe.skipIf(!posix)("installer", () => {
     expect(readLock(join(home, "tools")).items["py-tool"]).toMatchObject({ method: "uv" });
   });
 
+  it("requires approval for uv installs even when small and ungated", () => {
+    const installer = new Installer({
+      home,
+      logger: silent,
+      jobs,
+      catalog: loadCatalog({
+        schema: 1,
+        items: [
+          {
+            id: "py-small",
+            name: "Py Small",
+            summary: "A small Python tool.",
+            version: "1.0.0",
+            license: "MIT",
+            size_mb: 10,
+            gated: false,
+            homepage: "https://example.com/py",
+            bins: ["py-small"],
+            probe: { bin: "py-small", args: ["--help"], expect: "usage" },
+            uv: { package: "py-small==1.0.0", python: "3.11" },
+          },
+        ],
+      }),
+      fetch: fetcher,
+      searchDirs: [],
+      packageManagers: { hasBrew: false, hasWinget: false, hasApt: false },
+    });
+    const item = installer.item("py-small");
+    expect(installer.method(item).kind).toBe("uv");
+    expect(installer.needsApproval(item)).toBe(true);
+  });
+
+  it("prefers managed SHA-256-verified uv from catalog over unverified uv on PATH", async () => {
+    const key = platformKey();
+    if (!key) return;
+    const uvDir = join(home, "uv-on-path");
+    mkdirSync(uvDir);
+    writeFileSync(join(uvDir, "uv"), "#!/bin/sh\necho path-uv\n", { mode: 0o755 });
+    const uvBinBody = Buffer.from("#!/bin/sh\necho managed-uv\n");
+    const uvSha = sha256(uvBinBody);
+    const uvUrl = "https://github.com/astral-sh/uv/releases/download/0.6.0/uv";
+    const usedFiles: string[] = [];
+    const installer = new Installer({
+      home,
+      logger: silent,
+      jobs,
+      catalog: loadCatalog({
+        schema: 1,
+        items: [
+          {
+            id: "uv",
+            name: "uv",
+            summary: "Python package installer.",
+            version: "0.6.0",
+            license: "MIT",
+            size_mb: 20,
+            gated: false,
+            homepage: "https://github.com/astral-sh/uv",
+            bins: ["uv"],
+            probe: { bin: "uv", args: ["--version"], expect: "uv" },
+            sources: {
+              [key]: {
+                archive: {
+                  url: uvUrl,
+                  sha256: uvSha,
+                  format: "raw",
+                  bin: { uv: "uv" },
+                },
+              },
+            },
+          },
+          {
+            id: "py-managed",
+            name: "Py Managed",
+            summary: "A Python tool.",
+            version: "1.0.0",
+            license: "MIT",
+            size_mb: 10,
+            gated: false,
+            homepage: "https://example.com/py",
+            bins: ["py-managed"],
+            probe: { bin: "py-managed", args: ["--help"], expect: "usage" },
+            uv: { package: "py-managed==1.0.0", python: "3.11" },
+          },
+        ],
+      }),
+      fetch: async (url) => {
+        if (url === uvUrl) return new Response(new Uint8Array(uvBinBody), { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+      searchDirs: [uvDir],
+      packageManagers: { hasBrew: false, hasWinget: false, hasApt: false },
+      runCommand: async (file, _args, opts) => {
+        usedFiles.push(file);
+        const binDir = opts.env.UV_TOOL_BIN_DIR as string;
+        mkdirSync(binDir, { recursive: true });
+        writeFileSync(join(binDir, "py-managed"), "#!/bin/sh\necho usage\n", { mode: 0o755 });
+        return { stdout: "", stderr: "", exitCode: 0 };
+      },
+      probeRun: async () => ({ stdout: "uv 0.6.0 usage", stderr: "", exitCode: 0 }),
+    });
+    await installer.install(installer.item("py-managed"));
+    expect(usedFiles).toHaveLength(1);
+    expect(usedFiles[0]).not.toContain("uv-on-path");
+    expect(usedFiles[0]).toContain(join("tools", "uv"));
+  });
+
   it("uninstalls what it installed: folder, shim and lock entry", async () => {
     const installer = make(demoCatalog(sha256(PROGRAM)));
     await installer.install(installer.item("demo-tool"));

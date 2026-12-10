@@ -175,6 +175,18 @@ const SECRET_SERVICE = "org.freedesktop.secrets";
  */
 export function probeSecretService(env: Record<string, string | undefined>): boolean | undefined {
   const childEnv = { ...process.env, ...env } as NodeJS.ProcessEnv;
+  // Never pass daemon credentials to busctl / dbus-send child processes.
+  for (const key of [
+    "PLUGHIVE_ACCESS_KEY",
+    "PLUGHIVE_API_KEY",
+    "PLUGHIVE_ADMIN_TOKEN",
+    "PLUGHIVE_SECRETS_PASSPHRASE",
+    "PLUGHIVE_ACCESS_KEY_FILE",
+    "PLUGHIVE_ADMIN_TOKEN_FILE",
+    "PLUGHIVE_SECRETS_PASSPHRASE_FILE",
+  ]) {
+    delete childEnv[key];
+  }
   const run = (cmd: string, args: string[]): string | undefined => {
     try {
       return execFileSync(cmd, args, {

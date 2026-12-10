@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { SecretDecryptError, SecretStoreError } from "../../../src/core/secrets/errors.js";
 import { FileBackend } from "../../../src/core/secrets/file-backend.js";
 import { canSymlink, expectMode, itSymlink } from "../../support/platform.js";
@@ -643,4 +643,37 @@ describe("FileBackend lock file (symlink hardening)", () => {
       rmSync(victim, { force: true });
     },
   );
+});
+
+describe("FileBackend stat-stamp caching", () => {
+  it("caches reads when file stat is unchanged and invalidates on set, delete, and external edits", async () => {
+    const backend = new FileBackend({ home });
+    await backend.set("ONE_KEY", "v1");
+
+    const spy = vi.spyOn(backend as unknown as { read: (dir: string) => Promise<unknown> }, "read");
+    expect(await backend.has("ONE_KEY")).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // Subsequent has/get/list calls hit the stat-stamp cache without re-reading/parsing.
+    expect(await backend.has("ONE_KEY")).toBe(true);
+    expect(await backend.has("OTHER_KEY")).toBe(false);
+    expect(await backend.get("ONE_KEY")).toBe("v1");
+    expect(await backend.list()).toEqual(["ONE_KEY"]);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    // set() invalidates cache and reflects the new value immediately.
+    await backend.set("TWO_KEY", "v2");
+    expect(await backend.get("TWO_KEY")).toBe("v2");
+
+    // External replacement (new size/inode) invalidates cache automatically.
+    const second = new FileBackend({ home });
+    await second.set("THREE_KEY", "v3");
+    expect(await backend.has("THREE_KEY")).toBe(true);
+    expect(await backend.get("THREE_KEY")).toBe("v3");
+
+    // delete() invalidates cache immediately.
+    await backend.delete("ONE_KEY");
+    expect(await backend.has("ONE_KEY")).toBe(false);
+    spy.mockRestore();
+  });
 });

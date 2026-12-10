@@ -85,9 +85,14 @@ const SECRET_ARG_KEY =
   /^(authorization|cookie|set-cookie|passwd|password|passphrase|secret|.*credentials?|.*signature|sig|bearer|.*api[_-]?key|.*access[_-]?key|.*private[_-]?key|.*[_-]?token|token.*|.*[_-]?secret|.*password|x-.*-key|key)$/i;
 const PRUNE_EVERY_MS = 10 * 60 * 1000;
 const TERMINAL = "('succeeded','failed','cancelled','expired')";
+// Terminal statuses that a running handler must never overwrite via setPhase/setProgress.
+const TERMINAL_GUARD =
+  "('succeeded','completed','failed','cancelled','expired','submission_unknown')";
 // A paid submission whose outcome is unknown waits for the user to reconcile
 // it, so it is never dropped to make room; it still ages out with the rest.
 const AGED_OUT = "('succeeded','failed','cancelled','expired','submission_unknown')";
+/** Default bound when stopWorker() waits for aborted jobs to settle. */
+const DEFAULT_STOP_DRAIN_MS = 4_000;
 
 export interface JobQueueOpts {
   db: Database.Database;
@@ -158,6 +163,7 @@ export class JobQueue {
   private handlers = new Map<string, { run: JobHandler; resumable: boolean }>();
   private running = 0;
   private timer: NodeJS.Timeout | null = null;
+  private active = new Set<Promise<void>>();
   private aborts = new Map<string, AbortController>();
   /** Real arguments of jobs whose stored copy had secret-looking values removed. */
   private volatileInputs = new Map<string, Record<string, unknown>>();
@@ -270,13 +276,16 @@ export class JobQueue {
     idem: { key: string; hash: string } | null,
   ): string {
     const stored = scrubSecretArgs(input);
-    const json = JSON.stringify(stored.value);
+    const redactedValue = this.redactDeep(stored.value);
+    const json = JSON.stringify(redactedValue);
     if (json === undefined || Buffer.byteLength(json, "utf8") > this.maxInputBytes) {
       throw new JobLimitError(
         "JOB_INPUT_TOO_LARGE",
         `job arguments are larger than ${Math.floor(this.maxInputBytes / 1024)} kB; pass large inputs as artifacts or files`,
       );
     }
+    const rawScrubbedJson = stored.changed ? null : JSON.stringify(stored.value);
+    const inputRedacted = stored.changed || (rawScrubbedJson !== null && json !== rawScrubbedJson);
     const waiting = this.db
       .prepare("SELECT COUNT(*) AS n FROM jobs WHERE status = 'queued'")
       .get() as { n: number };
@@ -302,11 +311,11 @@ export class JobQueue {
         now,
         now,
         profile ?? null,
-        stored.changed ? 1 : 0,
+        inputRedacted ? 1 : 0,
         idem?.key ?? null,
         idem?.hash ?? null,
       );
-    if (stored.changed) this.volatileInputs.set(id, input);
+    if (inputRedacted) this.volatileInputs.set(id, input);
     return id;
   }
 
@@ -358,9 +367,26 @@ export class JobQueue {
     this.timer = setInterval(() => this.tick().catch(() => {}), interval);
   }
 
-  stopWorker(): void {
+  async stopWorker(opts: { drainMs?: number } = {}): Promise<void> {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+    for (const abort of this.aborts.values()) abort.abort();
+    if (this.active.size === 0) return;
+    const drainMs = opts.drainMs ?? DEFAULT_STOP_DRAIN_MS;
+    const pending = Promise.allSettled([...this.active]);
+    if (drainMs <= 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, drainMs);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   get isWorkerRunning(): boolean {
@@ -387,17 +413,27 @@ export class JobQueue {
   }
 
   setPhase(id: string, status: JobStatus): void {
-    this.updateExisting(id, "status = ?, updated_at = ?", [status, new Date().toISOString()]);
+    const result = this.db
+      .prepare(
+        `UPDATE jobs SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ${TERMINAL_GUARD}`,
+      )
+      .run(status, new Date().toISOString(), id);
+    if (result.changes === 0 && !this.get(id)) throw new Error(`job not found: ${id}`);
   }
 
   setProgress(id: string, progress: number | null): void {
-    this.updateExisting(id, "progress = ?, updated_at = ?", [progress, new Date().toISOString()]);
+    const result = this.db
+      .prepare(
+        `UPDATE jobs SET progress = ?, updated_at = ? WHERE id = ? AND status NOT IN ${TERMINAL_GUARD}`,
+      )
+      .run(progress, new Date().toISOString(), id);
+    if (result.changes === 0 && !this.get(id)) throw new Error(`job not found: ${id}`);
   }
 
   mergeCheckpoint(id: string, patch: Record<string, unknown>): Record<string, unknown> {
     // Read and write together, so two merges cannot drop each other's keys.
     return this.db.transaction(() => {
-      const checkpoint = { ...this.requireJob(id).checkpoint, ...patch };
+      const checkpoint = this.redactDeep({ ...this.requireJob(id).checkpoint, ...patch });
       this.replaceCheckpoint(id, checkpoint);
       return checkpoint;
     })();
@@ -454,7 +490,7 @@ export class JobQueue {
   /** Replaces a persisted checkpoint, and throws rather than silently accepting an unknown job. */
   replaceCheckpoint(id: string, checkpoint: Record<string, unknown>): void {
     this.updateExisting(id, "checkpoint_json = ?, updated_at = ?", [
-      JSON.stringify(checkpoint),
+      JSON.stringify(this.redactDeep(checkpoint)),
       new Date().toISOString(),
     ]);
   }
@@ -487,9 +523,11 @@ export class JobQueue {
       const next = this.claimNext();
       if (!next) return;
       this.running++;
-      this.runJob(next).finally(() => {
+      const promise = this.runJob(next).finally(() => {
         this.running--;
+        this.active.delete(promise);
       });
+      this.active.add(promise);
     }
   }
 
@@ -703,7 +741,7 @@ export class JobQueue {
         .run(
           next.status,
           next.error === null ? null : this.redactText(next.error),
-          JSON.stringify(next.checkpoint),
+          JSON.stringify(this.redactDeep(next.checkpoint)),
           at,
           id,
         );

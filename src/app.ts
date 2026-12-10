@@ -171,8 +171,8 @@ export interface CreatedApp {
   origin: OriginPolicy;
   /** Mints browser-openable artifact links when an access key is configured. */
   artifactSigner: ArtifactSigner;
-  /** Stops the timers this app owns and ends its event streams. */
-  close(): void;
+  /** Stops the timers this app owns, ends its event streams, and drains triggers. */
+  close(): Promise<void>;
 }
 
 const SETUP_PATH = "/setup/secret";
@@ -547,11 +547,11 @@ export function createApp(deps: AppDeps): CreatedApp {
     mcp,
     origin,
     artifactSigner,
-    close: () => {
+    close: async () => {
       setup?.close();
       events?.close();
       admin.close();
-      void triggers?.close();
+      await triggers?.close();
     },
   };
 }

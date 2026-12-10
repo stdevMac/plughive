@@ -87,13 +87,21 @@ export const TelegramApprovalsSchema = z
       .max(20)
       .default([]),
     /**
-     * Opt-in: only button presses from these Telegram users count. A group
-     * chat lets any member press the button, so set this to the user who may
-     * approve. Empty: any member of an allowed chat may decide.
+     * Only button presses from these Telegram users count. Required whenever
+     * `allowed_chat_ids` contains a group chat (negative id) so arbitrary
+     * group members cannot approve spend/mount/install requests.
      */
     allowed_user_ids: z.array(z.number().int()).max(20).default([]),
   })
-  .strict();
+  .strict()
+  .refine(
+    (t) => !t.allowed_chat_ids.some((id) => id.startsWith("-")) || t.allowed_user_ids.length > 0,
+    {
+      message:
+        "allowed_user_ids must be non-empty when allowed_chat_ids includes a group chat (negative id)",
+      path: ["allowed_user_ids"],
+    },
+  );
 
 export const PolicySchema = z
   .object({

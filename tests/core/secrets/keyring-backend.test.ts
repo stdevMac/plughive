@@ -94,4 +94,43 @@ describe("KeyringBackend", () => {
       SecretStoreError,
     );
   });
+
+  it("caches has() index lookups within TTL and invalidates on set/delete", async () => {
+    const base = fakeKeyring();
+    let getCount = 0;
+    const countingStore: KeyringEntryStore = {
+      async get(s, a) {
+        getCount++;
+        return base.get(s, a);
+      },
+      set: (s, a, v) => base.set(s, a, v),
+      delete: (s, a) => base.delete(s, a),
+    };
+    const b = new KeyringBackend({ store: countingStore, lockDir: lockDir(), indexTtlMs: 80 });
+    await b.set("ALPHA_KEY", "val-1");
+    const afterSet = getCount;
+
+    // Many has() calls right after set() hit the warm index cache without extra keyring IPC.
+    expect(await b.has("ALPHA_KEY")).toBe(true);
+    expect(await b.has("BETA_KEY")).toBe(false);
+    expect(await b.has("GAMMA_KEY")).toBe(false);
+    expect(getCount).toBe(afterSet);
+
+    // Concurrent cold calls coalesce into a single index read after TTL expires.
+    await new Promise((r) => setTimeout(r, 100));
+    await base.set("plughive", "plughive.index", "ALPHA_KEY,EXT_KEY");
+    const [a, ext, missing] = await Promise.all([
+      b.has("ALPHA_KEY"),
+      b.has("EXT_KEY"),
+      b.has("MISSING_KEY"),
+    ]);
+    expect([a, ext, missing]).toEqual([true, true, false]);
+    expect(getCount).toBe(afterSet + 1);
+
+    // delete() updates cache immediately.
+    await b.delete("ALPHA_KEY");
+    const afterDelete = getCount;
+    expect(await b.has("ALPHA_KEY")).toBe(false);
+    expect(getCount).toBe(afterDelete);
+  });
 });

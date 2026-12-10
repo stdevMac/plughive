@@ -792,3 +792,136 @@ describe("recipe input schema", () => {
     expect(parsed).toEqual({ topic: "x" });
   });
 });
+
+describe("parallel group and forEach failure isolation", () => {
+  it("group failure stops scheduling unstarted siblings and aborts running ones", async () => {
+    const c = parse(
+      recipe("grp_fail", [
+        {
+          id: "g",
+          title: "Parallel paid group",
+          parallel: [
+            { id: "fast_fail", tool: "boom", args: { which: 1 }, paid: true },
+            { id: "slow_sibling", tool: "echo", args: { which: 2 }, paid: true },
+            { id: "queued_paid", tool: "echo", args: { which: 3 }, paid: true },
+            { id: "queued_paid_2", tool: "echo", args: { which: 4 }, paid: true },
+          ],
+          concurrency: 2,
+        },
+      ]),
+    );
+    const launched: number[] = [];
+    const ctx = {
+      signal: new AbortController().signal,
+      progress() {},
+      tools: {
+        async call(name: string, args: Record<string, unknown>) {
+          launched.push(Number(args.which));
+          if (name === "boom") {
+            await new Promise((r) => setTimeout(r, 10));
+            throw new Error("boom sibling");
+          }
+          // slow_sibling stays pending much longer than fast_fail
+          await new Promise((r) => setTimeout(r, 500));
+          return { ok: true };
+        },
+      },
+    };
+    const started = Date.now();
+    await expect(runRecipe(c, {}, { ctx: ctx as never, available: new Map() })).rejects.toThrow(
+      /boom sibling/,
+    );
+    // Unstarted siblings (3, 4) were never launched, and we did not wait 500ms for slow_sibling.
+    expect(launched).not.toContain(3);
+    expect(launched).not.toContain(4);
+    expect(Date.now() - started).toBeLessThan(350);
+  });
+
+  it("forEach isolates per-iteration records and preserves artifacts created before failure", async () => {
+    const c = parse(
+      recipe(
+        "each_fail",
+        [
+          {
+            id: "gen",
+            title: "Generate items",
+            tool: "echo",
+            forEach: "${input.items}",
+            as: "it",
+            concurrency: 1,
+            paid: true,
+            args: { v: "${it}" },
+          },
+        ],
+        { input: items },
+      ),
+    );
+    const launched: string[] = [];
+    const ctx = {
+      signal: new AbortController().signal,
+      progress() {},
+      tools: {
+        async call(_name: string, args: Record<string, unknown>) {
+          const v = String(args.v);
+          launched.push(v);
+          if (v === "ok1") {
+            return { id: "img_000001", mime: "image/png", url: "http://127.0.0.1/img_000001" };
+          }
+          if (v === "bad") throw new Error("item 2 failed");
+          return { id: "img_000003", mime: "image/png" };
+        },
+      },
+    };
+    const err = (await runRecipe(
+      c,
+      { items: ["ok1", "bad", "never"] },
+      { ctx: ctx as never, available: new Map() },
+    ).catch((e: unknown) => e)) as WorkflowError;
+    expect(err).toBeInstanceOf(WorkflowError);
+    expect(launched).toEqual(["ok1", "bad"]);
+    expect(err.detail.failed?.id).toBe("gen");
+    expect(err.detail.failed?.artifacts).toContain("img_000001");
+    expect(err.message).toContain("img_000001");
+  });
+
+  it("forEach with concurrent onError: continue keeps deterministic notes without clobbering", async () => {
+    const c = parse(
+      recipe(
+        "each_cont",
+        [
+          {
+            id: "gen",
+            title: "Continue items",
+            tool: "echo",
+            forEach: "${input.items}",
+            as: "it",
+            concurrency: 3,
+            onError: "continue",
+            args: { v: "${it}" },
+          },
+        ],
+        { input: items },
+      ),
+    );
+    const ctx = {
+      signal: new AbortController().signal,
+      progress() {},
+      tools: {
+        async call(_name: string, args: Record<string, unknown>) {
+          const v = String(args.v);
+          await new Promise((r) => setTimeout(r, v === "a" ? 30 : 5));
+          if (v === "a" || v === "c") throw new Error(`err-${v}`);
+          return { ok: v };
+        },
+      },
+    };
+    const res = await runRecipe(
+      c,
+      { items: ["a", "b", "c"] },
+      { ctx: ctx as never, available: new Map() },
+    );
+    expect(res.steps[0]?.status).toBe("continued");
+    // Notes merged in index order (a before c) even though c finished earlier.
+    expect(res.steps[0]?.note).toMatch(/err-a.*err-c/);
+  });
+});

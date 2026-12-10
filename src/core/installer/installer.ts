@@ -293,6 +293,7 @@ export class Installer {
     return (
       item.gated ||
       item.size_mb > APPROVAL_SIZE_MB ||
+      method.kind === "uv" ||
       method.kind === "brew" ||
       method.kind === "winget"
     );
@@ -756,7 +757,7 @@ export class Installer {
     );
   }
 
-  /** A uv to run: the managed one, the one on PATH, or the catalog's uv installed now. */
+  /** A uv to run: the managed SHA-256-verified one first (installed if needed), else PATH. */
   private async uvBinary(
     say: (m: string, p?: number | null) => void,
     setPhase: JobExecution["setPhase"],
@@ -764,17 +765,18 @@ export class Installer {
   ): Promise<string> {
     const managed = findProgram("uv", [this.binDir]);
     if (managed && (await this.verifyShim("uv"))) return realpathSync.native(managed);
-    const onPath = findProgram("uv", this.searchDirs());
-    if (onPath) return onPath;
     const uvItem = this.catalog.items.find((i) => i.id === "uv");
     const m = uvItem ? this.method(uvItem) : null;
-    if (!uvItem || m?.kind !== "archive")
-      throw new JobTerminalError("failed", "uv is needed and cannot be installed here");
-    say("Installing uv first");
-    await this.installArchive(uvItem, m.archive, m.extra, say, setPhase, signal);
-    const after = findProgram("uv", [this.binDir]);
-    if (!after) throw new JobTerminalError("failed", "uv did not install");
-    return realpathSync.native(after);
+    if (uvItem && m?.kind === "archive") {
+      say("Installing uv first");
+      await this.installArchive(uvItem, m.archive, m.extra, say, setPhase, signal);
+      const after = findProgram("uv", [this.binDir]);
+      if (!after) throw new JobTerminalError("failed", "uv did not install");
+      return realpathSync.native(after);
+    }
+    const onPath = findProgram("uv", this.searchDirs());
+    if (onPath) return onPath;
+    throw new JobTerminalError("failed", "uv is needed and cannot be installed here");
   }
 
   private async installUv(

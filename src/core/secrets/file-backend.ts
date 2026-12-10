@@ -176,6 +176,13 @@ export class FileBackend implements SecretBackend {
   private readonly mutex = new Mutex();
   /** Derived key for the salt of the file currently on disk. */
   private keyCache: { salt: string; key: Buffer } | null = null;
+  /**
+   * Cached decrypted/parsed secrets keyed by the file's stat stamp
+   * (mtimeNs, ctimeNs, size, dev, ino, mode, uid). Avoids re-reading,
+   * JSON-parsing, and AES-256-GCM decrypting secrets.json on every get/has/list
+   * poll while still catching external edits, atomic replacements, and chmods.
+   */
+  private loadCache: { stamp: string; secrets: Map<string, string> } | null = null;
   /** realpath of home, once it exists and passed the checks. */
   private realHome: string | null = null;
   private tempsCleaned = false;
@@ -240,6 +247,7 @@ export class FileBackend implements SecretBackend {
   }
 
   async delete(name: string): Promise<void> {
+    this.loadCache = null;
     // Nothing can be stored when home does not exist; do not create it.
     if ((await this.directory(false)) === null) return;
     await this.mutate((secrets) => secrets.delete(name));
@@ -247,14 +255,48 @@ export class FileBackend implements SecretBackend {
 
   // -- orchestration --------------------------------------------------------
 
+  private async statStamp(path: string): Promise<string | null> {
+    try {
+      const st = await lstat(path, { bigint: true });
+      if (!st.isFile()) return null;
+      return `${st.mtimeNs}:${st.ctimeNs}:${st.size}:${st.dev}:${st.ino}:${st.mode}:${st.uid}`;
+    } catch {
+      return null;
+    }
+  }
+
   /** Read for get/has/list; performs the opt-in plaintext migration. */
   private async load(): Promise<Map<string, string>> {
     const dir = await this.directory(false);
-    if (dir === null) return new Map();
+    if (dir === null) {
+      this.loadCache = null;
+      return new Map();
+    }
+    const path = join(dir, this.filename);
+    const stampBefore = await this.statStamp(path);
+    if (stampBefore !== null && this.loadCache?.stamp === stampBefore) {
+      return this.loadCache.secrets;
+    }
     const result = await this.read(dir);
     if (result.format === "plain" && this.passphrase !== undefined) {
       // read() only lets this through with migratePlaintext: encrypt it now.
+      this.loadCache = null;
       await this.mutate(() => false);
+      const afterStamp = await this.statStamp(path);
+      if (afterStamp !== null) {
+        this.loadCache = { stamp: afterStamp, secrets: new Map(result.secrets) };
+      }
+      return result.secrets;
+    }
+    if (result.format === null) {
+      this.loadCache = null;
+      return result.secrets;
+    }
+    const stampAfter = await this.statStamp(path);
+    if (stampBefore !== null && stampAfter === stampBefore) {
+      this.loadCache = { stamp: stampAfter, secrets: new Map(result.secrets) };
+    } else {
+      this.loadCache = null;
     }
     return result.secrets;
   }
@@ -265,6 +307,7 @@ export class FileBackend implements SecretBackend {
    * or outdated envelope) is written either way.
    */
   private async mutate(change: (secrets: Map<string, string>) => boolean): Promise<void> {
+    this.loadCache = null;
     await this.mutex.run(async () => {
       const dir = await this.directory(true);
       if (dir === null) throw new SecretStoreError("Unreachable.");
@@ -278,7 +321,10 @@ export class FileBackend implements SecretBackend {
           const migrate =
             this.passphrase !== undefined &&
             (current.format === "plain" || (current.format === "encrypted" && current.outdated));
-          if (changed || migrate) await this.write(dir, current.secrets);
+          if (changed || migrate) {
+            await this.write(dir, current.secrets);
+            this.loadCache = null;
+          }
         },
         this.lockTimeoutMs !== undefined ? { timeoutMs: this.lockTimeoutMs } : {},
       );

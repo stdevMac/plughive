@@ -236,6 +236,9 @@ export class TelegramApprover {
     const chat = cb.message?.chat?.id;
     if (typeof chat !== "number" || !this.chats().includes(String(chat))) return "ignored";
     const users = this.users();
+    // Defense in depth: a group chat (negative id) must never allow approvals
+    // without an explicit user allowlist.
+    if (chat < 0 && users.length === 0) return "ignored";
     if (users.length > 0) {
       const fromId = cb.from?.id;
       if (typeof fromId !== "number" || !users.includes(fromId)) return "ignored";

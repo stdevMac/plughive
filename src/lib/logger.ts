@@ -21,11 +21,18 @@ export const DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024;
 export const LOG_KEEP_FILES = 3;
 const ROTATE_CHECK_MS = 60_000;
 
+export interface LogRedactor {
+  redact(text: string): string;
+  redactDeep<T>(value: T): T;
+}
+
 export interface LoggerOptions {
   /** Rotate past this size; default 10 MB. */
   maxBytes?: number;
   /** How often the size is checked while running; default one minute. */
   checkEveryMs?: number;
+  /** Masks registered secret values in every logged object, message and child binding. */
+  redact?: LogRedactor;
 }
 
 /**
@@ -159,11 +166,40 @@ export function createLogger(root: string, opts: LoggerOptions = {}): Logger {
   }, opts.checkEveryMs ?? ROTATE_CHECK_MS);
   timer.unref();
 
-  return pino(
-    { base: { app: "plughive" }, level },
+  const redactor = opts.redact;
+  const log = pino(
+    {
+      base: { app: "plughive" },
+      level,
+      ...(redactor
+        ? {
+            formatters: {
+              bindings(bindings) {
+                return redactor.redactDeep(bindings);
+              },
+            },
+            hooks: {
+              logMethod(inputArgs, method) {
+                const safeArgs = inputArgs.map((arg) => redactor.redactDeep(arg));
+                return method.apply(this, safeArgs as Parameters<typeof method>);
+              },
+            },
+          }
+        : {}),
+    },
     pino.multistream([
       { stream: stdoutStream, level },
       { stream: fileStream, level },
     ]),
-  );
+  ) as Logger;
+  return redactor ? wrapChildRedaction(log, redactor) : log;
+}
+
+function wrapChildRedaction(log: Logger, redactor: LogRedactor): Logger {
+  const origChild = log.child.bind(log);
+  log.child = ((bindings, options) => {
+    const safeBindings = redactor.redactDeep(bindings);
+    return wrapChildRedaction(origChild(safeBindings, options), redactor);
+  }) as Logger["child"];
+  return log;
 }

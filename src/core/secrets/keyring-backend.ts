@@ -26,6 +26,8 @@ import { SecretStoreError } from "./errors.js";
 import { withLockFile } from "./lockfile.js";
 import { Mutex, type SecretBackend, isValidSecretName } from "./types.js";
 
+/** How long `has()` trusts its copy of the index before reading it again. */
+const INDEX_TTL_MS = 2000;
 const INDEX_ACCOUNT = "plughive.index";
 const PREFIX = "plughive:";
 const B64_PREFIX = `${PREFIX}b64:`;
@@ -52,6 +54,8 @@ export interface KeyringBackendOptions {
   lockTimeoutMs?: number;
   /** Per-call timeout in ms (a locked keyring may wait for a prompt). Default 15000. */
   timeoutMs?: number;
+  /** How long `has()` caches the index snapshot in ms. Default 2000. */
+  indexTtlMs?: number;
 }
 
 function fail(message: string, code = "KEYRING_ERROR"): SecretStoreError {
@@ -143,7 +147,16 @@ export class KeyringBackend implements SecretBackend {
   private readonly store: KeyringEntryStore;
   private readonly lockTimeoutMs: number | undefined;
   private readonly timeoutMs: number;
+  private readonly indexTtlMs: number;
   private readonly mutex = new Mutex();
+  /**
+   * The names the index listed at `at`. `has()` answers from it, so polling
+   * many declared names runs one keyring lookup per TTL instead of dozens of
+   * serialized lockfile + OS keyring IPC calls. Our own writes keep it current;
+   * the TTL picks up writes from other processes.
+   */
+  private indexCache: { names: Set<string>; at: number } | null = null;
+  private indexLoad: Promise<Set<string>> | null = null;
 
   constructor(options: KeyringBackendOptions = {}) {
     const service = options.service ?? "plughive";
@@ -156,6 +169,7 @@ export class KeyringBackend implements SecretBackend {
     this.lockPath = join(options.lockDir ?? tmpdir(), `plughive-keyring-${key}.lock`);
     this.lockTimeoutMs = options.lockTimeoutMs;
     this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.indexTtlMs = options.indexTtlMs ?? INDEX_TTL_MS;
   }
 
   private locked<T>(task: () => Promise<T>): Promise<T> {
@@ -210,7 +224,25 @@ export class KeyringBackend implements SecretBackend {
 
   async has(name: string): Promise<boolean> {
     this.assertName(name);
-    return this.locked(async () => (await this.find(name)) !== null);
+    return (await this.indexSnapshot()).has(name);
+  }
+
+  /** The cached index, read again (once, shared by concurrent callers) when stale. */
+  private indexSnapshot(): Promise<Set<string>> {
+    const cached = this.indexCache;
+    if (cached && Date.now() - cached.at < this.indexTtlMs) return Promise.resolve(cached.names);
+    if (!this.indexLoad) {
+      this.indexLoad = this.locked(() => this.readIndex())
+        .then((names) => {
+          const set = new Set(names);
+          this.indexCache = { names: set, at: Date.now() };
+          return set;
+        })
+        .finally(() => {
+          this.indexLoad = null;
+        });
+    }
+    return this.indexLoad;
   }
 
   async set(name: string, value: string): Promise<void> {
@@ -238,6 +270,7 @@ export class KeyringBackend implements SecretBackend {
       const alive: string[] = [];
       for (const name of names) if ((await this.find(name)) !== null) alive.push(name);
       if (alive.length !== names.length) await this.writeIndex(alive);
+      else this.indexCache = { names: new Set(alive), at: Date.now() };
       return alive.sort();
     });
   }
@@ -245,15 +278,18 @@ export class KeyringBackend implements SecretBackend {
   // -- index ----------------------------------------------------------------
 
   private async readIndex(): Promise<string[]> {
-    return parseIndex(await this.readValue(INDEX_ACCOUNT));
+    const names = parseIndex(await this.readValue(INDEX_ACCOUNT));
+    this.indexCache = { names: new Set(names), at: Date.now() };
+    return names;
   }
 
   private async writeIndex(names: string[]): Promise<void> {
     if (names.length === 0) {
       await this.removeValue(INDEX_ACCOUNT);
-      return;
+    } else {
+      await this.writeValue(INDEX_ACCOUNT, [...names].sort().join(","));
     }
-    await this.writeValue(INDEX_ACCOUNT, [...names].sort().join(","));
+    this.indexCache = { names: new Set(names), at: Date.now() };
   }
 
   // -- values ---------------------------------------------------------------

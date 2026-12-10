@@ -14,6 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 // tests/lib/logger.test.ts
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Redactor } from "../../src/core/secrets/redactor.js";
 import { LOG_KEEP_FILES, createLogger, rotateLogFile } from "../../src/lib/logger.js";
 import { expectMode } from "../support/platform.js";
 
@@ -36,6 +37,30 @@ describe("logger", () => {
     const line = JSON.parse(content.trim().split("\n").pop()!);
     expect(line.msg).toBe("hello");
     expect(line.tool).toBe("t");
+  });
+
+  it("redacts registered secrets from objects, messages, errors, and child bindings", () => {
+    const redactor = new Redactor();
+    const secret = "sk-live-secret-token-999999";
+    redactor.register(secret);
+    const logger = createLogger(dir, { redact: redactor });
+    logger.info(
+      { nested: { token: secret }, url: `https://api.test/?key=${secret}` },
+      `got ${secret}`,
+    );
+    logger.error({ err: new Error(`boom ${secret}`) }, "failed");
+    logger.child({ auth: secret }).warn("child log");
+    const content = readFileSync(join(dir, "logs", "server.jsonl"), "utf8");
+    expect(content).not.toContain(secret);
+    expect(content).toContain("[redacted]");
+    const lines = content
+      .trim()
+      .split("\n")
+      .map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(lines[0]?.msg).toBe("got [redacted]");
+    expect((lines[0]?.nested as { token: string }).token).toBe("[redacted]");
+    expect((lines[1]?.err as { message: string }).message).toBe("boom [redacted]");
+    expect(lines[2]?.auth).toBe("[redacted]");
   });
 
   // L1: the log holds tool names and (masked) arguments.

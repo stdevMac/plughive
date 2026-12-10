@@ -1,11 +1,13 @@
-// Archive extraction: links inside the folder are kept, also when the folder
-// is reached through a symlink; links that leave it are refused.
+// Archive extraction: symlinks, hard links and special files are rejected BEFORE
+// extraction so nothing is written into dest; plain regular archives extract cleanly
+// even when dest itself is reached through a symlink.
 import { execFileSync } from "node:child_process";
 import {
   linkSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -32,38 +34,51 @@ function tarOf(files: (src: string) => void): { tgz: string; base: string } {
 }
 
 describe.skipIf(process.platform === "win32")("extractArchive", () => {
-  it("keeps a link inside the folder when the folder is reached through a symlink", async () => {
+  it("extracts regular files cleanly when dest is reached through a symlink", async () => {
     const { tgz, base } = tarOf((src) => {
       writeFileSync(join(src, "tool"), "bin");
-      symlinkSync("tool", join(src, "tool-latest"));
     });
     mkdirSync(join(base, "real"));
     symlinkSync(join(base, "real"), join(base, "via"));
     const dest = join(base, "via", "out");
     mkdirSync(dest);
     await extractArchive(tgz, "tar.gz", dest);
-    expect(readFileSync(join(dest, "tool-latest"), "utf8")).toBe("bin");
+    expect(readFileSync(join(dest, "tool"), "utf8")).toBe("bin");
   });
 
-  it("refuses a link that points outside the folder", async () => {
+  it("refuses an archive containing a symlink before extraction (leaving dest empty)", async () => {
+    const { tgz, base } = tarOf((src) => {
+      writeFileSync(join(src, "tool"), "bin");
+      symlinkSync("tool", join(src, "tool-latest"));
+    });
+    const dest = join(base, "out");
+    mkdirSync(dest);
+    await expect(extractArchive(tgz, "tar.gz", dest)).rejects.toThrow(ExtractError);
+    await expect(extractArchive(tgz, "tar.gz", dest)).rejects.toThrow(/symbolic link/);
+    expect(readdirSync(dest)).toEqual([]);
+  });
+
+  it("refuses a link that points outside the folder before extraction", async () => {
     const { tgz, base } = tarOf((src) => {
       symlinkSync("../../etc/passwd", join(src, "escape"));
     });
     const dest = join(base, "out");
     mkdirSync(dest);
     await expect(extractArchive(tgz, "tar.gz", dest)).rejects.toBeInstanceOf(ExtractError);
+    expect(readdirSync(dest)).toEqual([]);
   });
 });
 
 describe.skipIf(process.platform === "win32")("extractArchive hard links", () => {
-  it("refuses an archive whose entries are hard links to each other", async () => {
+  it("refuses an archive whose entries are hard links before extraction", async () => {
     const { tgz, base } = tarOf((src) => {
       writeFileSync(join(src, "tool"), "bin");
       linkSync(join(src, "tool"), join(src, "tool-copy"));
     });
     const dest = join(base, "out");
     mkdirSync(dest);
-    await expect(extractArchive(tgz, "tar.gz", dest)).rejects.toThrow(/more than one hard link/);
+    await expect(extractArchive(tgz, "tar.gz", dest)).rejects.toThrow(/hard link/);
+    expect(readdirSync(dest)).toEqual([]);
   });
 
   it("still extracts a plain archive of regular files", async () => {

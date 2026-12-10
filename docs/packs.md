@@ -26,7 +26,7 @@ in [protocol.md](protocol.md).
 | [local](#local) | 18 | HF_TOKEN (optional) | yes |
 | [machines](#machines) | 10 | none | no |
 | [maps](#maps) | 5 | GOOGLE_MAPS_API_KEY (optional), MAPBOX_ACCESS_TOKEN (optional) | yes |
-| [media](#media) | 24 | none | yes |
+| [media](#media) | 25 | none | yes |
 | [memory](#memory) | 5 | none | yes |
 | [mistral](#mistral) | 0 | MISTRAL_API_KEY | yes |
 | [mounts](#mounts) | 0 | FIRECRAWL_API_KEY (optional), EXA_API_KEY (optional), BROWSERBASE_API_KEY (optional), TAVILY_API_KEY (optional), PERPLEXITY_API_KEY (optional), JINA_API_KEY (optional), APIFY_TOKEN (optional), GITHUB_MCP_PAT (optional), LINEAR_API_KEY (optional), CONTEXT7_API_KEY (optional), RUNPOD_API_KEY (optional), HF_TOKEN (optional) | yes |
@@ -411,7 +411,7 @@ Permissions:
 | Tool | What it does |
 | --- | --- |
 | `machine_add` | Register an existing SSH host as a machine. |
-| `machine_add_repo` | Register (or replace, by name) a git checkout on a machine for machine_update_repo: the folder path on the machine, an optional branch, and an optional post_update shell command run in that folder after the pull (e.g. |
+| `machine_add_repo` | Register a git checkout on a machine for machine_update_repo: the folder path on the machine, an optional branch, and an optional post_update shell command run in that folder after the pull (e.g. |
 | `machine_get_file` | Download a regular file from a registered machine into the artifact library and return the new artifact. |
 | `machine_put_file` | Upload an artifact from the library to a path on a registered machine (overwrites). |
 | `machine_remove` | Unregister a machine and the repos registered on it. |
@@ -470,7 +470,8 @@ Permissions:
 | `generate_video` | Generate a short video clip with the best configured provider, optionally from a first and last frame (library image artifact ids). |
 | `get_media_transcript` | Get the transcript of an online video or podcast by URL (YouTube and others) with the best configured provider: published captions when there are any, otherwise a transcription. |
 | `lipsync_video` | Make the face in a library video (or image) speak a library audio track, with the best configured provider. |
-| `list_media_providers` | List the providers behind the media tools: which are set up, their priority, models and cooldowns, per capability. |
+| `list_media_providers` | Alias for list_providers. |
+| `list_providers` | List the capability providers behind all routed tools (media, web search/fetch, documents, translation, embeddings, reranking, chat): which are set up, their priority, models and cooldowns, per capability. |
 | `parse_document` | Extract the text of a library PDF or image as Markdown or plain text (OCR for scans) with the best configured provider. |
 | `remove_background` | Cut the subject out of a library image onto a transparent background (PNG) with the best configured provider. |
 | `rerank_text` | Order documents by relevance to a query with the best configured provider. |

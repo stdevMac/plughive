@@ -14,7 +14,7 @@
   "foot": {
     "before": "The token is in the file ",
     "middle": " in the data folder, usually ",
-    "desktopPath": "<app data>/daemon/admin-token",
+    "desktopPath": "~/.plughive/admin-token",
     "after": ". Signing in sets a session cookie; the page does not keep the token."
   },
   "errors": {

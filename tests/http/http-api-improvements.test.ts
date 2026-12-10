@@ -244,11 +244,23 @@ describe("admin-api /api/clients and /api/secrets/:pack/:name/test", () => {
     const listBody = (await listRes.json()) as {
       ok: boolean;
       available: boolean;
-      clients: Array<{ id: string; connected: boolean }>;
+      clients: Array<{
+        id: string;
+        label: string;
+        path: string;
+        connected: boolean;
+        needs_restart: boolean;
+        deeplink: string | null;
+      }>;
     };
     expect(listBody.ok).toBe(true);
     expect(listBody.available).toBe(true);
-    expect(listBody.clients.some((c) => c.id === "cursor")).toBe(true);
+    const cursor = listBody.clients.find((c) => c.id === "cursor");
+    expect(cursor).toBeDefined();
+    expect(cursor?.label).toBe("Cursor");
+    expect(cursor?.path).toBeTruthy();
+    expect(cursor?.needs_restart).toBe(true);
+    expect(cursor?.deeplink).toMatch(/^cursor:\/\/anysphere\.cursor-deeplink\/mcp\/install\?/);
 
     // Reject unknown client id and unknown profile.
     const badClient = await fetch(`${s.url}/api/clients/not-a-client/connect`, {
@@ -264,11 +276,11 @@ describe("admin-api /api/clients and /api/secrets/:pack/:name/test", () => {
     });
     expect(badProfile.status).toBe(404);
 
-    // Connect and disconnect cursor cleanly in isolated clientHome.
+    // Connect and disconnect cursor cleanly in isolated clientHome (including access_key_env + profile).
     const conn = await fetch(`${s.url}/api/clients/cursor/connect`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-plughive-csrf": "1" },
-      body: JSON.stringify({ profile: "work" }),
+      body: JSON.stringify({ profile: "work", access_key_env: "PLUGHIVE_ACCESS_KEY" }),
     });
     expect(conn.status).toBe(200);
     expect(await conn.json()).toMatchObject({
@@ -276,15 +288,21 @@ describe("admin-api /api/clients and /api/secrets/:pack/:name/test", () => {
       client: "cursor",
       profile: "work",
       changed: true,
+      needs_restart: true,
     });
 
     const disc = await fetch(`${s.url}/api/clients/cursor/disconnect`, {
       method: "POST",
       headers: { "content-type": "application/json", "x-plughive-csrf": "1" },
-      body: JSON.stringify({}),
+      body: JSON.stringify({ profile: "work" }),
     });
     expect(disc.status).toBe(200);
-    expect(await disc.json()).toMatchObject({ ok: true, client: "cursor", changed: true });
+    expect(await disc.json()).toMatchObject({
+      ok: true,
+      client: "cursor",
+      changed: true,
+      needs_restart: true,
+    });
 
     // Non-loopback bind disables /api/clients.
     const remote = buildAdminApp({ bindHost: "0.0.0.0", clientHome });
@@ -454,7 +472,7 @@ describe("data-api jobs active/failed filters and /api/usage/events + by_profile
           by_tool: [],
           by_vendor: [],
           by_capability: [],
-          by_profile: [{ profile: "work", calls: 1, cost_usd: 0.01 }],
+          by_profile: [{ profile: "work", calls: 1, errors: 0, cost_usd: 0.01 }],
           rate_limits: [],
         }),
         byProviderAndDay: () => [],
@@ -466,7 +484,27 @@ describe("data-api jobs active/failed filters and /api/usage/events + by_profile
         counts: () => ({ running: 1, awaiting_approval: 1, failed: 1, expired: 1, succeeded: 1 }),
         cancel: () => true,
       },
-      library: { list: () => [], count: () => 0, remove: () => null },
+      library: {
+        get: (id) =>
+          id === "art_01J00000000000000000000001"
+            ? {
+                id,
+                kind: "image",
+                mime: "image/png",
+                path: "/tmp/a.png",
+                bytes: 128,
+                tool: "generate_image",
+                model: null,
+                prompt: "cat",
+                costUsd: 0.02,
+                meta: null,
+                createdAt: "2026-01-01T00:00:00.000Z",
+              }
+            : null,
+        list: () => [],
+        count: () => 0,
+        remove: () => null,
+      },
       artifactUrl: (id) => `/artifacts/${id}`,
     });
     const s = await listen(app);
@@ -484,11 +522,41 @@ describe("data-api jobs active/failed filters and /api/usage/events + by_profile
     const usageBody = (await (await fetch(`${s.url}/api/usage`)).json()) as {
       by_profile: unknown[];
     };
-    expect(usageBody.by_profile).toEqual([{ profile: "work", calls: 1, cost_usd: 0.01 }]);
+    expect(usageBody.by_profile).toEqual([
+      { profile: "work", calls: 1, errors: 0, cost_usd: 0.01 },
+    ]);
 
     const eventsBody = (await (
       await fetch(`${s.url}/api/usage/events?profile=work&status=ok&tool=search_web&limit=10`)
-    ).json()) as { events: Array<{ id: string }> };
-    expect(eventsBody.events.map((e) => e.id)).toEqual(["u1"]);
+    ).json()) as {
+      events: Array<{
+        id: string;
+        created_at: string;
+        duration_ms: number;
+        cost_usd: number | null;
+        profile: string;
+        ok: boolean;
+      }>;
+    };
+    expect(eventsBody.events).toHaveLength(1);
+    expect(eventsBody.events[0]).toMatchObject({
+      id: "u1",
+      created_at: "2026-01-01T00:00:02.000Z",
+      duration_ms: 120,
+      cost_usd: 0.01,
+      profile: "work",
+      ok: true,
+    });
+
+    const artRes = await fetch(`${s.url}/api/artifacts/art_01J00000000000000000000001`);
+    expect(artRes.status).toBe(200);
+    expect(await artRes.json()).toMatchObject({
+      ok: true,
+      artifact: {
+        id: "art_01J00000000000000000000001",
+        url: "/artifacts/art_01J00000000000000000000001",
+      },
+    });
+    expect((await fetch(`${s.url}/api/artifacts/art_01J00000000000000000000002`)).status).toBe(404);
   });
 });

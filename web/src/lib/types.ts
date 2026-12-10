@@ -364,7 +364,7 @@ export interface ClientDisconnectResponse {
 
 export interface SecretTestResponse {
   ok?: boolean;
-  valid: boolean;
+  valid: boolean | null;
   status: "ok" | "invalid" | "unverifiable" | "error";
   message: string;
 }

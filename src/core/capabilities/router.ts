@@ -457,6 +457,19 @@ export class CapabilityRouter implements HostCapabilities {
     return this.visible(capability).some((e) => this.autoRoute(e, prefs));
   }
 
+  /** Registered provider IDs grouped by capability (in-memory, zero-I/O for search_tools). */
+  providerIds(): ReadonlyMap<string, readonly string[]> {
+    const out = new Map<string, readonly string[]>();
+    for (const [cap, list] of this.entries) {
+      if (list.length > 0)
+        out.set(
+          cap,
+          list.map((e) => e.id),
+        );
+    }
+    return out;
+  }
+
   async list(capability?: CapabilityName): Promise<CapabilityProviderInfo[]> {
     const caps = capability ? [capability] : [...CAPABILITY_NAMES];
     const prefsAll = this.preferences().order;

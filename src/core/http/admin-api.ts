@@ -53,10 +53,12 @@ import {
   type ClientEnv,
   type ClientId,
   ConfigParseError,
+  clientDeeplink,
   connectClient,
   disconnectClient,
   listClients,
   restartHint,
+  supportsAccessKeyEnv,
 } from "../../clients/index.js";
 import { isLoopbackHost } from "../../lib/access-key.js";
 import {
@@ -176,6 +178,16 @@ const SecretTestBody = z
   .object({ value: z.string().min(1).max(MAX_SECRET_VALUE_LENGTH).optional() })
   .strict();
 const ClientActionBody = z
+  .object({
+    profile: z.string().regex(PROFILE_ID_PATTERN, "invalid profile id").optional(),
+    access_key_env: z
+      .string()
+      .regex(/^[A-Z_][A-Z0-9_]{0,63}$/, "invalid environment variable name")
+      .optional(),
+  })
+  .strict()
+  .optional();
+const ClientDisconnectBody = z
   .object({
     profile: z.string().regex(PROFILE_ID_PATTERN, "invalid profile id").optional(),
   })
@@ -717,7 +729,19 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
         res.json({ ok: true, available: false, clients: [] });
         return;
       }
-      res.json({ ok: true, available: true, clients: listClients(deps.clients?.env) });
+      const baseMcpUrl = mcpUrlFor(req, DEFAULT_PROFILE_ID);
+      const clients = listClients(deps.clients?.env).map((c) => ({
+        ...c,
+        label: c.name,
+        path: c.configPath,
+        needs_restart: Boolean(c.restartHint),
+        deeplink: clientDeeplink(
+          c.id,
+          baseMcpUrl,
+          deps.clients?.accessKey ? { accessKeyEnv: "PLUGHIVE_ACCESS_KEY" } : {},
+        ),
+      }));
+      res.json({ ok: true, available: true, clients });
     }),
   );
   clientsRouter.post(
@@ -741,12 +765,22 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
       if (deps.clients?.hasProfile && !deps.clients.hasProfile(profile)) {
         return fail(res, 404, "UNKNOWN_PROFILE", "no such exposure profile");
       }
+      const requestedEnv = parsed?.access_key_env;
+      const useAccessKeyEnv =
+        requestedEnv && (supportsAccessKeyEnv(id) || !deps.clients?.accessKey)
+          ? requestedEnv
+          : undefined;
       try {
         const result = connectClient(id, {
           ...deps.clients?.env,
           url: mcpUrlFor(req, profile),
-          ...(deps.clients?.accessKey ? { accessKey: deps.clients.accessKey } : {}),
+          ...(useAccessKeyEnv
+            ? { accessKeyEnv: useAccessKeyEnv }
+            : deps.clients?.accessKey
+              ? { accessKey: deps.clients.accessKey }
+              : {}),
         });
+        const hint = restartHint(id);
         deps.logger?.info({ client: id, profile, changed: result.changed }, "client connected");
         res.json({
           ok: true,
@@ -754,8 +788,11 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
           profile,
           changed: result.changed,
           path: result.path,
-          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
-          restartHint: restartHint(id),
+          ...(result.backupPath
+            ? { backupPath: result.backupPath, backup: result.backupPath }
+            : {}),
+          restartHint: hint,
+          needs_restart: Boolean(hint),
         });
       } catch (e) {
         if (e instanceof ConfigParseError || e instanceof ClientConfigError) {
@@ -780,17 +817,22 @@ export function mountAdminApi(app: Express, deps: AdminApiDeps): void {
       if (!isClientId(id)) {
         return fail(res, 404, "UNKNOWN_CLIENT", "unsupported MCP client id");
       }
-      if (parse(EmptyBody, req.body, res) === undefined && req.body !== undefined) return;
+      if (parse(ClientDisconnectBody, req.body ?? {}, res) === undefined && req.body !== undefined)
+        return;
       try {
         const result = disconnectClient(id, { ...deps.clients?.env });
+        const hint = restartHint(id);
         deps.logger?.info({ client: id, changed: result.changed }, "client disconnected");
         res.json({
           ok: true,
           client: id,
           changed: result.changed,
           path: result.path,
-          ...(result.backupPath ? { backupPath: result.backupPath } : {}),
-          restartHint: restartHint(id),
+          ...(result.backupPath
+            ? { backupPath: result.backupPath, backup: result.backupPath }
+            : {}),
+          restartHint: hint,
+          needs_restart: Boolean(hint),
         });
       } catch (e) {
         if (e instanceof ConfigParseError || e instanceof ClientConfigError) {

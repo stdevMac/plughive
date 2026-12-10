@@ -14,7 +14,7 @@
   "foot": {
     "before": "El token está en el archivo ",
     "middle": " de la carpeta de datos, normalmente ",
-    "desktopPath": "<datos de la app>/daemon/admin-token",
+    "desktopPath": "~/.plughive/admin-token",
     "after": ". Al iniciar sesión se crea una cookie de sesión; la página no guarda el token."
   },
   "errors": {

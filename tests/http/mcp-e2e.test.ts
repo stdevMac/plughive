@@ -98,6 +98,7 @@ const DEFAULT_TOOL_SURFACE: Record<string, string[]> = {
     "get_media_transcript",
     "lipsync_video",
     "list_media_providers",
+    "list_providers",
     "parse_document",
     "remove_background",
     "rerank_text",

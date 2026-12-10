@@ -56,6 +56,12 @@ export interface McpOptions {
   chatApprovals?: McpServerDeps["chatApprovals"];
   /** Smart mount's parked and hidden tools (search finds them, a call wakes them). */
   dormant?: McpServerDeps["dormant"];
+  /** Active pack SKILL.md guides, served as `skill://<pack>/<name>` resources. */
+  skills?: McpServerDeps["skills"];
+  /** Active capability provider IDs by capability, indexed by search_tools. */
+  capabilityProviders?: McpServerDeps["capabilityProviders"];
+  /** Optional readiness probe for dynamic default tool pinning in search mode. */
+  isToolReady?: McpServerDeps["isToolReady"];
 }
 
 const silent: McpLogger = { warn() {}, error() {} };
@@ -80,6 +86,9 @@ export function createMcpHttpHandler(
     ...(opts.library ? { library: opts.library } : {}),
     ...(opts.chatApprovals ? { chatApprovals: opts.chatApprovals } : {}),
     ...(opts.dormant ? { dormant: opts.dormant } : {}),
+    ...(opts.skills ? { skills: opts.skills } : {}),
+    ...(opts.capabilityProviders ? { capabilityProviders: opts.capabilityProviders } : {}),
+    ...(opts.isToolReady ? { isToolReady: opts.isToolReady } : {}),
   };
   // The HTTP request's scope reaches the per-request server factory through
   // the same AsyncLocalStorage the tools read.

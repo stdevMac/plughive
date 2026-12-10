@@ -258,6 +258,7 @@ export function createApp(deps: AppDeps): CreatedApp {
   // and of the full /health report.
   const admin = createAdminAuth({
     token: deps.adminToken ?? randomBytes(32).toString("base64url"),
+    ...(deps.home ? { homeDir: deps.home } : {}),
     secureCookie: origin.base().startsWith("https:"),
   });
 
@@ -398,6 +399,7 @@ export function createApp(deps: AppDeps): CreatedApp {
     events = mountEventsApi(app, {
       logger,
       jobs,
+      agents,
       ...(loader ? { packs: loader } : {}),
       ...(deps.policy ? { approvals: deps.policy.approvals } : {}),
       ...(decorate ? { decorate } : {}),
@@ -439,6 +441,12 @@ export function createApp(deps: AppDeps): CreatedApp {
       origin,
       logger,
       home: deps.home,
+      bindHost: cfg.bindHost,
+      clients: {
+        baseUrl: () => origin.base(),
+        ...(cfg.accessKey ? { accessKey: cfg.accessKey } : {}),
+        ...(profiles ? { hasProfile: (id: string) => Boolean(profiles.get(id)) } : {}),
+      },
       loader,
       mounts,
       capabilities: deps.capabilities,
@@ -483,6 +491,10 @@ export function createApp(deps: AppDeps): CreatedApp {
     ...(store ? { redact: (text: string) => store.redactor.redact(text) } : {}),
     library,
     ...(deps.policy ? { chatApprovals: chatApprovalsFor(deps.policy) } : {}),
+    ...(loader ? { skills: () => loader.skills() } : {}),
+    ...(deps.capabilities
+      ? { capabilityProviders: () => deps.capabilities?.providerIds() ?? new Map() }
+      : {}),
     ...(deps.smartMounts
       ? {
           dormant: {

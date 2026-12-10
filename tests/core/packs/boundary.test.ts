@@ -7,14 +7,13 @@ import { describe, expect, it } from "vitest";
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const PACKS = join(REPO, "packs");
 const EXEMPT = new Set<string>();
-// playwright and sharp: the web pack's screenshot_url needs a browser and image conversion.
+// playwright: the web pack's screenshot_url needs a browser (optional dependency).
 // better-sqlite3 and sqlite-vec: the memory pack's local vector store.
 // @noble/curves and @noble/hashes: constant-time secp256k1 signing in packs/x402.
 const ALLOWED_BARE = new Set([
   "plughive/pack",
   "zod",
   "playwright",
-  "sharp",
   "better-sqlite3",
   "sqlite-vec",
   "@noble/curves/secp256k1.js",

@@ -14,6 +14,7 @@ export interface UsageEvent {
   capability: string | null;
   vendor: string | null;
   provider: string | null;
+  profile?: string | null;
   costUsd: number | null;
   latencyMs: number;
   status: UsageStatus;
@@ -207,12 +208,14 @@ export class UsageLedger {
 
     const id = `use_${ulid()}`;
     const createdAt = new Date().toISOString();
+    const profile = this.profileFor(input);
     const event: UsageEvent = {
       id,
       tool: input.tool,
       capability: input.capability ?? null,
       vendor: input.vendor ?? null,
       provider: input.provider ?? null,
+      profile,
       costUsd: input.costUsd ?? null,
       latencyMs: input.latencyMs,
       status: input.status,
@@ -239,7 +242,7 @@ export class UsageLedger {
         event.meta ? JSON.stringify(event.meta) : null,
         event.createdAt,
         typeof event.meta?.pack === "string" ? event.meta.pack.slice(0, 128) : null,
-        this.profileFor(input),
+        profile,
       );
     return event;
   }
@@ -305,7 +308,15 @@ export class UsageLedger {
     this.db.prepare("DELETE FROM vendor_rate_limits WHERE vendor = ?").run(vendor);
   }
 
-  list(opts: { since?: string; tool?: string; limit?: number } = {}): UsageEvent[] {
+  list(
+    opts: {
+      since?: string;
+      tool?: string;
+      profile?: string;
+      status?: UsageStatus;
+      limit?: number;
+    } = {},
+  ): UsageEvent[] {
     const clauses: string[] = [];
     const params: unknown[] = [];
     if (opts.since) {
@@ -315,6 +326,18 @@ export class UsageLedger {
     if (opts.tool) {
       clauses.push("tool = ?");
       params.push(opts.tool);
+    }
+    if (opts.profile) {
+      if (opts.profile === "default") {
+        clauses.push("(profile = ? OR profile IS NULL)");
+      } else {
+        clauses.push("profile = ?");
+      }
+      params.push(opts.profile);
+    }
+    if (opts.status) {
+      clauses.push("status = ?");
+      params.push(opts.status);
     }
     const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
     const limit = opts.limit ?? 100;
@@ -509,6 +532,7 @@ function rowToEvent(row: Record<string, unknown>): UsageEvent {
     capability: row.capability != null ? String(row.capability) : null,
     vendor: row.vendor != null ? String(row.vendor) : null,
     provider: row.provider != null ? String(row.provider) : null,
+    profile: row.profile != null ? String(row.profile) : null,
     costUsd: row.cost_usd != null ? Number(row.cost_usd) : null,
     latencyMs: Number(row.latency_ms),
     status: row.status as UsageEvent["status"],

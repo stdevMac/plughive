@@ -857,7 +857,7 @@ function sanitizeAttr(tag: string, name: string, raw: string): string | null {
 }
 
 /**
- * Find the next ASCII case-insensitive closing tag starting at `from` directly
+ * Find the next ASCII case-insensitive closing tag starting at the given offset
  * on `s`, avoiding `s.toLowerCase().indexOf(...)` which desynchronises indices
  * when UTF-16 code units expand on lowercasing (e.g. U+0130 "İ" -> length 2).
  */

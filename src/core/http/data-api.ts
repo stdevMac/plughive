@@ -59,6 +59,7 @@ export interface DataApiDeps {
     cancel(id: string): boolean;
   };
   library: {
+    get?(id: string): Artifact | null;
     list(filter: { kind?: ArtifactKind }, limit?: number, offset?: number): Artifact[];
     count(kind?: ArtifactKind): number;
     /** Delete one artifact (row and file); null for an unknown id. */
@@ -177,7 +178,24 @@ export function mountDataApi(app: Express, deps: DataApiDeps): void {
           }
           return true;
         })
-        .slice(0, limit);
+        .slice(0, limit)
+        .map((e) => ({
+          id: e.id,
+          at: e.createdAt,
+          created_at: e.createdAt,
+          tool: e.tool,
+          capability: e.capability,
+          vendor: e.vendor,
+          provider: e.provider,
+          profile: e.profile ?? "default",
+          status: e.status,
+          ok: e.status !== "error",
+          duration_ms: e.latencyMs,
+          cost_usd: e.costUsd,
+          cached: Boolean(e.meta?.cached),
+          fallback: e.status === "fallback",
+          error: e.error,
+        }));
       res.json({ ok: true, events, limit });
     }),
   );
@@ -262,6 +280,18 @@ export function mountDataApi(app: Express, deps: DataApiDeps): void {
         limit,
         offset,
       });
+    }),
+  );
+  artifacts.get(
+    "/:id",
+    route((req, res) => {
+      const id = req.params.id;
+      if (id === undefined || !ARTIFACT_ID_PATTERN.test(id)) {
+        return fail(res, 400, "INVALID_ARTIFACT_ID", "not an artifact id");
+      }
+      const row = deps.library.get?.(id) ?? null;
+      if (!row) return fail(res, 404, "UNKNOWN_ARTIFACT", "no such artifact");
+      res.json({ ok: true, artifact: artifactView(row, deps.artifactUrl) });
     }),
   );
   // The user's own delete. Never an MCP tool: agents must not remove the

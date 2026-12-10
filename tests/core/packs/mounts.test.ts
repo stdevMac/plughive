@@ -143,6 +143,7 @@ describe("built-in media and mounts packs", () => {
         "get_media_transcript",
         "lipsync_video",
         "list_media_providers",
+        "list_providers",
         "parse_document",
         "remove_background",
         "rerank_text",

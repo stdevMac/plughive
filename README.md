@@ -4,7 +4,7 @@ plughive is a daemon that runs on your machine and gives your AI agents one
 MCP endpoint for image, video, speech, music, web and other tools. You bring
 your own provider keys; nothing goes through a hosted service.
 
-It serves 37 bundled packs with 176 tools on by default (199 with the
+It serves 37 bundled packs with 177 tools on by default (200 with the
 off-by-default cli-bridge, machines, sandbox and x402 packs) over MCP Streamable HTTP at
 `http://127.0.0.1:7777/mcp`, plus a dashboard for keys, packs and results.
 

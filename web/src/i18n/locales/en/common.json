@@ -22,7 +22,12 @@
       "search": "Search…",
       "pendingWaiting": "{count} waiting",
       "groupSetup": "Set up",
+      "groupAdvanced": "Advanced",
       "home": "Home",
+      "integrations": "Integrations",
+      "integrationsTerm": "Providers, remote apps and local software",
+      "activity": "Activity",
+      "activityTerm": "Background jobs, usage and call log",
       "playground": "Playground",
       "library": "Library",
       "jobs": "Jobs",
@@ -35,13 +40,20 @@
       "packsTerm": "Packs and provider keys",
       "software": "Software",
       "softwareTerm": "Programs tools run: install, approve, remove",
-      "exposure": "What agents see",
+      "exposure": "Profiles & exposure",
       "exposureTerm": "Exposure profiles",
       "mounts": "Remote servers",
       "mountsTerm": "Mounts: other MCP servers",
-      "capabilities": "Preferred services",
+      "capabilities": "Provider routing",
       "capabilitiesTerm": "Capability provider order",
       "settings": "Settings"
+    },
+    "tabs": {
+      "providers": "Providers & Keys",
+      "mounts": "OAuth & Remote Apps",
+      "software": "Local Software",
+      "jobs": "Jobs",
+      "usage": "Usage & Call Log"
     }
   },
   "ui": {

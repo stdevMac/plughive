@@ -79,6 +79,34 @@ export function softwareTags(items: readonly SoftwareView[], max = 6): string[] 
     .sort();
 }
 
+const KNOWN_TAGS = new Set([
+  "agent",
+  "audio",
+  "container",
+  "dictation",
+  "document",
+  "download",
+  "image",
+  "llm",
+  "model",
+  "music",
+  "ocr",
+  "office",
+  "pdf",
+  "python",
+  "sandbox",
+  "speech",
+  "transcribe",
+  "upscale",
+  "video",
+]);
+
+/** Localized label for a software category tag. */
+export function softwareTagLabel(tag: string): string {
+  if (KNOWN_TAGS.has(tag)) return t(`software.tags.${tag}`);
+  return tag ? tag[0]?.toUpperCase() + tag.slice(1) : tag;
+}
+
 /**
  * Where a plan option takes the user: a dashboard page (same origin only) or
  * an https link to an official page. Anything else is not linked.

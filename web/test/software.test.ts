@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { setLocale } from "../src/i18n";
 import {
   canInstallHere,
   installRequest,
@@ -7,6 +8,7 @@ import {
   optionTarget,
   sizeLabel,
   softwareState,
+  softwareTagLabel,
   softwareTags,
   sortSoftware,
   visibleGoals,
@@ -132,5 +134,16 @@ describe("visibleGoals", () => {
   });
   it("needs no toggle for a short list", () => {
     expect(visibleGoals(goals.slice(0, 6), null, false)).toMatchObject({ hidden: 0 });
+  });
+
+  it("localizes software category tags", () => {
+    expect(softwareTagLabel("video")).toBe("Video");
+    setLocale("es");
+    try {
+      expect(softwareTagLabel("video")).toBe("Vídeo");
+      expect(softwareTagLabel("document")).toBe("Documento");
+    } finally {
+      setLocale("en");
+    }
   });
 });

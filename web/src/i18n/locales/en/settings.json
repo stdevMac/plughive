@@ -38,6 +38,7 @@
     "dataFolderPath": "Data folder path",
     "notReported": "Not reported",
     "providerKeys": "Provider keys",
+    "keychainService": "service",
     "runningFor": "Running for",
     "nodejs": "Node.js",
     "danger": "Anyone on your network can use this server. Set PLUGHIVE_ACCESS_KEY and restart it."

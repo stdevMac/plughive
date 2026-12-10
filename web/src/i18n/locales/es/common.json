@@ -22,7 +22,12 @@
       "search": "Buscar…",
       "pendingWaiting": "{count} en espera",
       "groupSetup": "Configurar",
+      "groupAdvanced": "Avanzado",
       "home": "Inicio",
+      "integrations": "Integraciones",
+      "integrationsTerm": "Proveedores, apps remotas y software local",
+      "activity": "Actividad",
+      "activityTerm": "Trabajos en segundo plano, uso y registro de llamadas",
       "playground": "Zona de pruebas",
       "library": "Biblioteca",
       "jobs": "Trabajos",
@@ -35,13 +40,20 @@
       "packsTerm": "Paquetes y claves de proveedor",
       "software": "Software",
       "softwareTerm": "Programas que ejecutan las herramientas: instalar, aprobar, eliminar",
-      "exposure": "Lo que ven los agentes",
+      "exposure": "Perfiles y exposición",
       "exposureTerm": "Perfiles de exposición",
       "mounts": "Servidores remotos",
       "mountsTerm": "Servidores montados: otros servidores MCP",
-      "capabilities": "Servicios preferidos",
+      "capabilities": "Enrutamiento de proveedores",
       "capabilitiesTerm": "Orden de proveedores por capacidad",
       "settings": "Ajustes"
+    },
+    "tabs": {
+      "providers": "Proveedores y claves",
+      "mounts": "OAuth y apps remotas",
+      "software": "Software local",
+      "jobs": "Trabajos",
+      "usage": "Uso y registro"
     }
   },
   "ui": {

@@ -29,7 +29,7 @@ import {
 } from "./lib/api";
 import { AppContext, type AppContextValue } from "./lib/app-context";
 import { type ApprovalsResponse, pendingAfter } from "./lib/approvals";
-import { closeEvents, useEvent } from "./lib/events";
+import { closeEvents, useEvent, useEventReconnect } from "./lib/events";
 import { Link, RouterProvider, useRouter } from "./lib/router";
 import type { DaemonInfo } from "./lib/types";
 import { HomePage } from "./pages/Home";
@@ -83,6 +83,8 @@ const UsagePage = page(() => import("./pages/Usage"), "UsagePage");
 interface NavItem {
   path: string;
   label: string;
+  /** Paths that should highlight this nav item (for grouped tabbed destinations). */
+  matchPaths?: string[];
   /** The precise term, shown as a tooltip and found by the palette. */
   term?: string;
   keywords?: string;
@@ -92,123 +94,156 @@ interface NavItem {
   pendingBadge?: boolean;
 }
 
-// Daily pages first; one-time setup below. Built at render time, so switching
-// the language relabels the sidebar and the palette.
-function navGroups(): Array<{ group: string | null; items: NavItem[] }> {
+// 6 primary destinations + collapsible Advanced section. Every existing URL remains routable.
+function primaryNavItems(): NavItem[] {
   return [
     {
-      group: null,
-      items: [
-        {
-          path: "/",
-          label: t("common.app.nav.home"),
-          icon: "home",
-          keywords: "overview status",
-          page: () => <HomePage />,
-        },
-        {
-          path: "/playground",
-          label: t("common.app.nav.playground"),
-          icon: "play",
-          keywords: "try run tool",
-          page: () => <PlaygroundPage />,
-        },
-        {
-          path: "/library",
-          label: t("common.app.nav.library"),
-          icon: "image",
-          keywords: "files images video audio gallery artifacts",
-          page: () => <LibraryPage />,
-        },
-        {
-          path: "/jobs",
-          label: t("common.app.nav.jobs"),
-          icon: "list",
-          keywords: "running tasks failed",
-          page: () => <JobsPage />,
-        },
-        {
-          path: "/triggers",
-          label: t("common.app.nav.triggers"),
-          term: t("common.app.nav.triggersTerm"),
-          icon: "clock",
-          keywords: "cron schedule webhook automation recurring",
-          page: () => <TriggersPage />,
-        },
-        {
-          path: "/usage",
-          label: t("common.app.nav.usage"),
-          icon: "chart",
-          keywords: "spend cost calls",
-          page: () => <UsagePage />,
-        },
-        {
-          path: "/approvals",
-          label: t("common.app.nav.approvals"),
-          term: t("common.app.nav.approvalsTerm"),
-          keywords: "approve deny spend cap budget pending",
-          icon: "shield",
-          page: () => <ApprovalsPage />,
-          pendingBadge: true,
-        },
-      ],
+      path: "/",
+      label: t("common.app.nav.home"),
+      icon: "home",
+      keywords: "overview status",
+      page: () => <HomePage />,
     },
     {
-      group: t("common.app.nav.groupSetup"),
-      items: [
-        {
-          path: "/packs",
-          label: t("common.app.nav.packs"),
-          term: t("common.app.nav.packsTerm"),
-          keywords: "secret api key provider",
-          icon: "key",
-          page: () => <PacksPage />,
-        },
-        {
-          path: "/software",
-          label: t("common.app.nav.software"),
-          term: t("common.app.nav.softwareTerm"),
-          keywords: "install ffmpeg yt-dlp whisper ollama program setup plan goal",
-          icon: "package",
-          page: () => <SoftwarePage />,
-        },
-        {
-          path: "/exposure",
-          label: t("common.app.nav.exposure"),
-          term: t("common.app.nav.exposureTerm"),
-          keywords: "tool access profile",
-          icon: "layers",
-          page: () => <ExposurePage />,
-        },
-        {
-          path: "/mounts",
-          label: t("common.app.nav.mounts"),
-          term: t("common.app.nav.mountsTerm"),
-          keywords: "mcp server mount",
-          icon: "plug",
-          page: () => <MountsPage />,
-        },
-        {
-          path: "/capabilities",
-          label: t("common.app.nav.capabilities"),
-          term: t("common.app.nav.capabilitiesTerm"),
-          keywords: "provider order capability",
-          icon: "route",
-          page: () => <CapabilitiesPage />,
-        },
-      ],
+      path: "/packs",
+      matchPaths: ["/packs", "/mounts", "/software", "/integrations"],
+      label: t("common.app.nav.integrations"),
+      term: t("common.app.nav.integrationsTerm"),
+      keywords: "secret api key provider pack mount oauth mcp software install",
+      icon: "plug",
+      page: () => <PacksPage />,
+    },
+    {
+      path: "/playground",
+      label: t("common.app.nav.playground"),
+      icon: "play",
+      keywords: "try run tool",
+      page: () => <PlaygroundPage />,
+    },
+    {
+      path: "/library",
+      label: t("common.app.nav.library"),
+      icon: "image",
+      keywords: "files images video audio gallery artifacts",
+      page: () => <LibraryPage />,
+    },
+    {
+      path: "/jobs",
+      matchPaths: ["/jobs", "/usage", "/activity"],
+      label: t("common.app.nav.activity"),
+      term: t("common.app.nav.activityTerm"),
+      keywords: "running tasks failed jobs spend cost calls usage log",
+      icon: "list",
+      page: () => <JobsPage />,
+    },
+    {
+      path: "/approvals",
+      label: t("common.app.nav.approvals"),
+      term: t("common.app.nav.approvalsTerm"),
+      keywords: "approve deny spend cap budget pending",
+      icon: "shield",
+      page: () => <ApprovalsPage />,
+      pendingBadge: true,
     },
   ];
 }
 
-function settingsItem(): NavItem {
-  return {
-    path: "/settings",
-    label: t("common.app.nav.settings"),
-    icon: "settings",
-    keywords: "theme appearance endpoint sign out",
-    page: () => <SettingsPage />,
-  };
+function advancedNavItems(): NavItem[] {
+  return [
+    {
+      path: "/exposure",
+      label: t("common.app.nav.exposure"),
+      term: t("common.app.nav.exposureTerm"),
+      keywords: "tool access profile",
+      icon: "layers",
+      page: () => <ExposurePage />,
+    },
+    {
+      path: "/capabilities",
+      label: t("common.app.nav.capabilities"),
+      term: t("common.app.nav.capabilitiesTerm"),
+      keywords: "provider order capability routing",
+      icon: "route",
+      page: () => <CapabilitiesPage />,
+    },
+    {
+      path: "/triggers",
+      label: t("common.app.nav.triggers"),
+      term: t("common.app.nav.triggersTerm"),
+      keywords: "cron schedule webhook automation recurring",
+      icon: "clock",
+      page: () => <TriggersPage />,
+    },
+    {
+      path: "/settings",
+      label: t("common.app.nav.settings"),
+      icon: "settings",
+      keywords: "theme appearance endpoint sign out",
+      page: () => <SettingsPage />,
+    },
+  ];
+}
+
+/** Direct sub-routes reachable by URL and Command Palette. */
+function subRouteItems(): NavItem[] {
+  return [
+    {
+      path: "/integrations",
+      label: t("common.app.nav.integrations"),
+      icon: "plug",
+      page: () => <PacksPage />,
+    },
+    {
+      path: "/mounts",
+      label: t("common.app.tabs.mounts"),
+      term: t("common.app.nav.mountsTerm"),
+      keywords: "mcp server mount oauth",
+      icon: "plug",
+      page: () => <MountsPage />,
+    },
+    {
+      path: "/software",
+      label: t("common.app.tabs.software"),
+      term: t("common.app.nav.softwareTerm"),
+      keywords: "install ffmpeg yt-dlp whisper ollama program setup plan goal",
+      icon: "package",
+      page: () => <SoftwarePage />,
+    },
+    {
+      path: "/activity",
+      label: t("common.app.nav.activity"),
+      icon: "list",
+      page: () => <JobsPage />,
+    },
+    {
+      path: "/usage",
+      label: t("common.app.tabs.usage"),
+      keywords: "spend cost calls log export",
+      icon: "chart",
+      page: () => <UsagePage />,
+    },
+  ];
+}
+
+const ADVANCED_OPEN_KEY = "plughive.nav.advanced";
+function readAdvancedOpen(): boolean {
+  try {
+    return window.localStorage.getItem(ADVANCED_OPEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+function writeAdvancedOpen(open: boolean): void {
+  try {
+    window.localStorage.setItem(ADVANCED_OPEN_KEY, open ? "1" : "0");
+  } catch {
+    // ignore
+  }
+}
+
+function itemMatches(item: NavItem, path: string): boolean {
+  const paths = item.matchPaths ?? [item.path];
+  return paths.some((p) => (p === "/" ? path === "/" : path === p || path.startsWith(`${p}/`)));
 }
 const IS_MAC =
   typeof navigator !== "undefined" &&
@@ -228,24 +263,22 @@ function NotFound() {
   );
 }
 
-/** Approvals waiting: loaded once, then kept current by the event stream. */
+/** Approvals waiting: loaded once, kept current by SSE, and resynced on SSE reconnect. */
 function usePendingApprovals(): number {
   const [n, setN] = useState(0);
-  useEffect(() => {
-    let live = true;
+  const fetchCount = useCallback(() => {
     api
       .get<ApprovalsResponse>("/api/approvals", { status: "pending", limit: 1 })
-      .then((r) => {
-        if (live) setN(r.pending);
-      })
+      .then((r) => setN(r.pending))
       .catch(() => {
         // No badge when the list cannot be read.
       });
-    return () => {
-      live = false;
-    };
   }, []);
+  useEffect(() => {
+    fetchCount();
+  }, [fetchCount]);
   useEvent("approval", (e) => setN((prev) => pendingAfter(prev, e)));
+  useEventReconnect(fetchCount);
   return n;
 }
 
@@ -293,10 +326,21 @@ function Shell({
   const { path } = useRouter();
   const [menuOpen, setMenuOpen] = useState(false);
   const pendingApprovals = usePendingApprovals();
-  const groups = navGroups();
-  const settings = settingsItem();
-  const all = [...groups.flatMap((g) => g.items), settings];
-  const palettePages: PalettePage[] = all.map(({ path, label, term, icon, keywords }) => ({
+  const primary = primaryNavItems();
+  const advanced = advancedNavItems();
+  const subRoutes = subRouteItems();
+  const inAdvanced = advanced.some((i) => itemMatches(i, path));
+  const [advancedOpen, setAdvancedOpen] = useState(() => readAdvancedOpen() || inAdvanced);
+  useEffect(() => {
+    if (inAdvanced) setAdvancedOpen(true);
+  }, [inAdvanced]);
+  const allRoutes = [...subRoutes, ...primary, ...advanced];
+  const paletteItems = [
+    ...primary,
+    ...subRoutes.filter((r) => r.path !== "/integrations" && r.path !== "/activity"),
+    ...advanced,
+  ];
+  const palettePages: PalettePage[] = paletteItems.map(({ path, label, term, icon, keywords }) => ({
     path,
     label,
     icon,
@@ -315,7 +359,7 @@ function Shell({
     return () => window.removeEventListener("keydown", onKey);
   }, [palette, setPalette]);
   const first = useRef(true);
-  const active = all.find((i) =>
+  const activeRoute = allRoutes.find((i) =>
     i.path === "/" ? path === "/" : path === i.path || path.startsWith(`${i.path}/`),
   );
 
@@ -401,29 +445,50 @@ function Shell({
           <kbd className="kbd">{IS_MAC ? "⌘K" : "Ctrl K"}</kbd>
         </button>
         <div className="nav-groups">
-          {groups.map((g, gi) => (
-            <div key={g.group ?? "top"} className="nav-group">
-              {g.group ? (
-                <div className="nav-group-label" id={`nav-${gi}`}>
-                  {g.group}
-                </div>
-              ) : null}
-              <ul aria-labelledby={g.group ? `nav-${gi}` : undefined}>
-                {g.items.map((i) => (
+          <div className="nav-group">
+            <ul>
+              {primary.map((i) => (
+                <NavLink
+                  key={i.path}
+                  item={i}
+                  current={itemMatches(i, path)}
+                  onNavigate={close}
+                  pending={pendingApprovals}
+                />
+              ))}
+            </ul>
+          </div>
+          <div className="nav-group">
+            <button
+              type="button"
+              className="nav-group-toggle"
+              aria-expanded={advancedOpen}
+              aria-controls="nav-advanced-list"
+              onClick={() => {
+                setAdvancedOpen((o) => {
+                  writeAdvancedOpen(!o);
+                  return !o;
+                });
+              }}
+            >
+              <Icon name={advancedOpen ? "chevronDown" : "chevronRight"} size={12} />
+              <span>{t("common.app.nav.groupAdvanced")}</span>
+            </button>
+            {advancedOpen ? (
+              <ul id="nav-advanced-list">
+                {advanced.map((i) => (
                   <NavLink
                     key={i.path}
                     item={i}
-                    current={active === i}
+                    current={itemMatches(i, path)}
                     onNavigate={close}
-                    pending={pendingApprovals}
                   />
                 ))}
               </ul>
-            </div>
-          ))}
+            ) : null}
+          </div>
         </div>
         <ul className="nav-foot">
-          <NavLink item={settings} current={active === settings} onNavigate={close} />
           <li className="nav-lang">
             <LanguagePicker />
           </li>
@@ -435,7 +500,9 @@ function Shell({
       ) : null}
       <main id="main" className="main" tabIndex={-1}>
         <div className="content">
-          <Suspense fallback={<PageLoading />}>{active ? active.page() : <NotFound />}</Suspense>
+          <Suspense fallback={<PageLoading />}>
+            {activeRoute ? activeRoute.page() : <NotFound />}
+          </Suspense>
         </div>
       </main>
       <CommandPalette
@@ -465,13 +532,16 @@ type Gate =
 
 export function App() {
   const [gate, setGate] = useState<Gate>({ kind: "checking" });
+  const gateRef = useRef(gate);
+  gateRef.current = gate;
   const [info, setInfo] = useState<DaemonInfo | null>(null);
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [palette, setPalette] = useState(false);
   const [connect, setConnect] = useState(false);
 
-  const check = useCallback(async () => {
-    setGate({ kind: "checking" });
+  const check = useCallback(async (inPlace = false) => {
+    const stayMounted = inPlace && gateRef.current.kind === "in";
+    if (!stayMounted) setGate({ kind: "checking" });
     let tokenError: string | null = null;
     const token = takeTokenFromLocation();
     if (token) {
@@ -491,7 +561,7 @@ export function App() {
           : { kind: "signin", error: tokenError },
       );
     } catch (e) {
-      setGate({ kind: "down", error: errorMessage(e) });
+      if (!stayMounted) setGate({ kind: "down", error: errorMessage(e) });
     }
   }, []);
 
@@ -501,10 +571,10 @@ export function App() {
 
   // The menu-bar app re-opens the sign-in link after the daemon restarts. On a
   // page whose address only differs by the #token part the browser does not
-  // reload, so pick the token up here too.
+  // reload, so pick the token up in-place without unmounting <Shell>.
   useEffect(() => {
     const onHash = () => {
-      if (/(^#|&)token=/.test(window.location.hash)) void check();
+      if (/(^#|&)token=/.test(window.location.hash)) void check(true);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);

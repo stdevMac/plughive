@@ -9,9 +9,12 @@
   "tokenLabel": "Admin token",
   "tokenAria": "admin token",
   "submit": "Sign in",
+  "commandHint": "Or run this in your terminal to open a fresh sign-in link:",
+  "commandLabel": "Open dashboard command",
   "foot": {
     "before": "The token is in the file ",
     "middle": " in the data folder, usually ",
+    "desktopPath": "<app data>/daemon/admin-token",
     "after": ". Signing in sets a session cookie; the page does not keep the token."
   },
   "errors": {

@@ -58,6 +58,7 @@ function ToolPicker({
 }: { tools: ToolInfo[]; value: string | null; onPick: (name: string) => void }) {
   const locale = useLocale();
   const [q, setQ] = useState("");
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: locale re-derives the translated group label
   const groups = useMemo(() => {
     const builtIn = t("playground.picker.builtIn");
@@ -78,7 +79,21 @@ function ToolPicker({
       a[0] === builtIn ? -1 : b[0] === builtIn ? 1 : a[0].localeCompare(b[0]),
     );
   }, [tools, q, locale]);
-  const count = groups.reduce((n, [, l]) => n + l.length, 0);
+  const flat = useMemo(() => groups.flatMap(([, list]) => list), [groups]);
+  const count = flat.length;
+  const activeIndex = flat.findIndex((tool) => tool.name === value);
+  const rovingIndex = activeIndex >= 0 ? activeIndex : 0;
+
+  const moveFocus = (nextIdx: number) => {
+    const bounded = ((nextIdx % count) + count) % count;
+    const el = optionRefs.current[bounded];
+    if (el) {
+      el.focus();
+      el.scrollIntoView({ block: "nearest" });
+    }
+  };
+
+  let idx = 0;
 
   return (
     <div className="picker">
@@ -91,7 +106,7 @@ function ToolPicker({
       <p className="visually-hidden" aria-live="polite">
         {t("playground.picker.shown", { count })}
       </p>
-      {/* biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useSemanticElements: ARIA listbox of buttons; focus stays on the filter input and the buttons */}
+      {/* biome-ignore lint/a11y/useFocusableInteractive lint/a11y/useSemanticElements: ARIA listbox of buttons with roving tabIndex */}
       <div className="picker-list" role="listbox" aria-label={t("playground.picker.listLabel")}>
         {count === 0 ? (
           <p className="small muted picker-empty">{t("playground.picker.noMatch")}</p>
@@ -100,20 +115,42 @@ function ToolPicker({
           // biome-ignore lint/a11y/useSemanticElements: listbox option group; a fieldset would add form semantics and change layout
           <div key={group} role="group" aria-label={group}>
             <p className="picker-group">{group}</p>
-            {list.map((tool) => (
-              <button
-                key={tool.name}
-                // biome-ignore lint/a11y/useSemanticElements: buttons act as the listbox options
-                type="button"
-                role="option"
-                aria-selected={tool.name === value}
-                className={`picker-item ${tool.name === value ? "picker-item-on" : ""}`}
-                onClick={() => onPick(tool.name)}
-              >
-                <span className="picker-name mono">{tool.name}</span>
-                <span className="picker-desc">{tool.description}</span>
-              </button>
-            ))}
+            {list.map((tool) => {
+              const i = idx++;
+              return (
+                <button
+                  key={tool.name}
+                  ref={(el) => {
+                    optionRefs.current[i] = el;
+                  }}
+                  // biome-ignore lint/a11y/useSemanticElements: buttons act as the listbox options
+                  type="button"
+                  role="option"
+                  aria-selected={tool.name === value}
+                  tabIndex={i === rovingIndex ? 0 : -1}
+                  className={`picker-item ${tool.name === value ? "picker-item-on" : ""}`}
+                  onClick={() => onPick(tool.name)}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      moveFocus(i + 1);
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      moveFocus(i - 1);
+                    } else if (e.key === "Home") {
+                      e.preventDefault();
+                      moveFocus(0);
+                    } else if (e.key === "End") {
+                      e.preventDefault();
+                      moveFocus(count - 1);
+                    }
+                  }}
+                >
+                  <span className="picker-name mono">{tool.name}</span>
+                  <span className="picker-desc">{tool.description}</span>
+                </button>
+              );
+            })}
           </div>
         ))}
       </div>
@@ -316,6 +353,7 @@ function ToolRunner({ tool }: { tool: ToolInfo }) {
       );
       if (r.job_id) {
         rememberJobInput(r.job_id, argsValue);
+        triedFlag.set();
         const now = new Date().toISOString();
         setRun({
           kind: "job",
@@ -572,14 +610,6 @@ export function PlaygroundPage() {
   const name = query.get("tool");
   const selected = list.find((t) => t.name === name) ?? null;
   const pick = useCallback((n: string) => setQuery({ tool: n }, { replace: false }), [setQuery]);
-  const runnerRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (selected)
-      runnerRef.current
-        ?.querySelector<HTMLElement>("input, textarea, select")
-        ?.focus({ preventScroll: true });
-  }, [selected]);
 
   return (
     <>
@@ -602,7 +632,7 @@ export function PlaygroundPage() {
       ) : (
         <div className="playground">
           <ToolPicker tools={list} value={selected?.name ?? null} onPick={pick} />
-          <div ref={runnerRef} className="playground-main">
+          <div className="playground-main">
             {selected ? (
               <ToolRunner key={selected.name} tool={selected} />
             ) : name ? (

@@ -4,18 +4,13 @@
     "description": "Los paquetes añaden herramientas. Añade las claves que necesitan y actívalos o desactívalos.",
     "searchLabel": "Buscar paquetes",
     "searchPlaceholder": "Buscar paquetes y herramientas",
-    "missingCount": {
-      "one": "{count} paquete",
-      "other": "{count} paquetes"
+    "missingBanner": {
+      "one": "{count} paquete activado aún necesita una clave.",
+      "other": "{count} paquetes activados aún necesitan claves."
     },
-    "missingVerb": {
-      "one": "necesita",
-      "other": "necesitan"
-    },
-    "missingSuffix": {
-      "one": "una clave",
-      "other": "claves"
-    },
+    "groupCore": "Principales",
+    "groupLabs": "Laboratorio y avanzados ({count})",
+    "groupLabsAria": "Paquetes de laboratorio y avanzados",
     "showAll": "Ver todos los paquetes",
     "showThese": "Ver estos",
     "noMatch": "Ningún paquete coincide",
@@ -103,6 +98,8 @@
     },
     "errorPasteFirst": "Pega la clave primero.",
     "saved": "Guardado: {label}.",
+    "savedVerified": "{label} verificada y guardada.",
+    "savedUnverifiable": "{label} guardada (no se pudo verificar en línea).",
     "removed": "Quitado: {label}.",
     "set": "Definida",
     "setIn": " en {source}",
@@ -112,6 +109,17 @@
     "placeholderNew": "Pega la clave nueva",
     "placeholderFirst": "Pega la clave",
     "save": "Guardar",
+    "saveAndTest": "Guardar y probar",
+    "test": "Probar",
+    "testAria": "Probar {label}",
+    "testOk": "Clave verificada.",
+    "testInvalid": "El proveedor rechazó esta clave. Revisa si hay errores e inténtalo de nuevo.",
+    "testError": "No se pudo contactar con el proveedor para probar esta clave. Aún puedes pulsar Guardar.",
+    "testUnverifiable": "Este proveedor no admite comprobaciones en vivo.",
+    "testUnsupported": "Esta versión del daemon no admite probar claves en vivo.",
+    "verified": "Verificada",
+    "invalidBadge": "No válida",
+    "unverifiableBadge": "Guardada",
     "cancel": "Cancelar",
     "getKey": "Obtener una clave",
     "replace": "Reemplazar",

@@ -1,10 +1,11 @@
 import { type FormEvent, useState } from "react";
 import { Icon } from "../components/Icon";
 import { LanguagePicker } from "../components/LanguagePicker";
-import { Button, PasswordInput } from "../components/ui";
+import { Button, CopyField, PasswordInput } from "../components/ui";
 import { t } from "../i18n";
 import { ApiError, signIn } from "../lib/api";
 import { useDocumentTitle } from "../lib/hooks";
+import { isTauriWebview } from "../lib/oauth";
 
 export function signInErrorMessage(e: unknown): string {
   if (e instanceof ApiError) {
@@ -95,11 +96,15 @@ export function SignIn({
             {t("signin.submit")}
           </Button>
         </form>
+        <div className="signin-cmd">
+          <span className="small muted">{t("signin.commandHint")}</span>
+          <CopyField value="plughive dashboard" label={t("signin.commandLabel")} />
+        </div>
         <p className="signin-foot small muted">
           {t("signin.foot.before")}
           <code>admin-token</code>
           {t("signin.foot.middle")}
-          <code>~/.plughive/admin-token</code>
+          <code>{isTauriWebview() ? t("signin.foot.desktopPath") : "~/.plughive/admin-token"}</code>
           {t("signin.foot.after")}
         </p>
       </div>

@@ -14,7 +14,13 @@ const FOCUSABLE =
 // opened over a drawer closes on Escape without closing the drawer too.
 const openTraps: object[] = [];
 
-export function useFocusTrap(open: boolean, onClose: () => void, initial?: string, alert = false) {
+export function useFocusTrap(
+  open: boolean,
+  onClose: () => void,
+  initial?: string,
+  alert = false,
+  dismissable = true,
+) {
   const ref = useRef<HTMLDivElement>(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -48,7 +54,7 @@ export function useFocusTrap(open: boolean, onClose: () => void, initial?: strin
       if (openTraps[openTraps.length - 1] !== token) return;
       if (e.key === "Escape") {
         e.stopPropagation();
-        closeRef.current();
+        if (dismissable) closeRef.current();
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -88,7 +94,7 @@ export function useFocusTrap(open: boolean, onClose: () => void, initial?: strin
       document.body.style.overflow = prevOverflow;
       if (opener && document.contains(opener)) opener.focus();
     };
-  }, [open, initial, alert]);
+  }, [open, initial, alert, dismissable]);
 
   return ref;
 }
@@ -104,6 +110,8 @@ interface DialogProps {
   /** CSS selector of the element to focus first. */
   initialFocus?: string;
   role?: "dialog" | "alertdialog";
+  /** When false, Escape and backdrop clicks do not close the dialog (for one-time secrets). */
+  dismissable?: boolean;
 }
 
 export function Dialog({
@@ -116,13 +124,17 @@ export function Dialog({
   size = "md",
   initialFocus,
   role = "dialog",
+  dismissable = true,
 }: DialogProps) {
-  const ref = useFocusTrap(open, onClose, initialFocus, role === "alertdialog");
+  const ref = useFocusTrap(open, onClose, initialFocus, role === "alertdialog", dismissable);
   const tid = useId();
   const did = useId();
   if (!open) return null;
   return createPortal(
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
+    <div
+      className="overlay"
+      onMouseDown={(e) => dismissable && e.target === e.currentTarget && onClose()}
+    >
       <div
         ref={ref}
         className={`dialog dialog-${size}`}
@@ -136,7 +148,9 @@ export function Dialog({
           <h2 id={tid} className="dialog-title">
             {title}
           </h2>
-          <IconButton icon="x" label={t("common.dialog.close")} onClick={onClose} />
+          {dismissable ? (
+            <IconButton icon="x" label={t("common.dialog.close")} onClick={onClose} />
+          ) : null}
         </div>
         {description ? (
           <div id={did} className="dialog-desc">

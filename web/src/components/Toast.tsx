@@ -118,3 +118,7 @@ export function useToast(): ToastApi {
   if (!v) throw new Error("useToast outside ToastProvider");
   return v;
 }
+
+export function useOptionalToast(): ToastApi | null {
+  return useContext(Ctx);
+}

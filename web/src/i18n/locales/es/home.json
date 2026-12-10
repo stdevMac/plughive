@@ -111,6 +111,32 @@
     "artifactLabel": "{kind} de {source}, {when}",
     "aTool": "una herramienta"
   },
+  "quickWins": {
+    "title": "Listo sin claves",
+    "subtitle": "Prueba esto ahora mismo sin registrarte para obtener una clave de API.",
+    "deepwikiBody": "Busca y lee la arquitectura y documentación de cualquier repositorio público de GitHub.",
+    "localTitle": "Herramientas locales en este equipo",
+    "localBody": "Detectadas y listas: {tools}."
+  },
+  "prompts": {
+    "heading": "Prueba esto en tu agente",
+    "copy": "Copiar prompt",
+    "badgeGoal": "Tu objetivo",
+    "badgeZeroKey": "Sin clave",
+    "badgeReady": "Listo",
+    "badgeLocal": "Local",
+    "goalPrompt": "Usa PlugHive para ayudarme a {goal}. Revisa setup_plan primero si hace falta algo más.",
+    "deepwikiTitle": "Explora un repositorio de GitHub",
+    "deepwikiPrompt": "Usa DeepWiki mediante PlugHive para explicar la arquitectura de modelcontextprotocol/typescript-sdk.",
+    "researchTitle": "Investiga un tema en la web",
+    "researchPrompt": "Busca en la web con PlugHive las últimas novedades de Model Context Protocol y resume los 3 cambios principales.",
+    "mediaTitle": "Genera una imagen rápida",
+    "mediaPrompt": "Usa PlugHive para generar una ilustración isométrica minimalista de una colmena luminosa.",
+    "localTitle": "Usa herramientas locales",
+    "localPrompt": "Muéstrame qué herramientas locales ({tools}) están disponibles mediante PlugHive y haz una comprobación rápida.",
+    "statusTitle": "Comprueba el estado de PlugHive",
+    "statusPrompt": "Llama a gateway_status en PlugHive y dime qué herramientas puedo usar ahora mismo."
+  },
   "plan": {
     "listLabel": "Objetivos",
     "fewer": "Menos objetivos",

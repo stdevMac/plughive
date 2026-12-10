@@ -1,5 +1,5 @@
-// Usage: time ranges and the per-day series the chart draws.
-import type { UsageResponse } from "./types";
+// Usage: time ranges, per-day series, and CSV/JSON export helpers.
+import type { UsageEventRow, UsageResponse } from "./types";
 
 export type Range = "today" | "7d" | "30d" | "all";
 
@@ -79,4 +79,60 @@ export function niceMax(v: number): number {
   const p = 10 ** Math.floor(Math.log10(v));
   for (const m of [1, 2, 5, 10]) if (v <= m * p) return m * p;
   return 10 * p;
+}
+
+function csvCell(value: unknown): string {
+  const s = value === null || value === undefined ? "" : String(value);
+  // Neutralize formula injection in spreadsheets while keeping standard RFC 4180 quoting.
+  const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** Export usage daily breakdown and/or call log events as CSV. */
+export function usageToCsv(data: UsageResponse, events: readonly UsageEventRow[] = []): string {
+  if (events.length > 0) {
+    const header = [
+      "timestamp",
+      "tool",
+      "provider",
+      "profile",
+      "status",
+      "duration_ms",
+      "cost_usd",
+    ];
+    const rows = events.map((e) =>
+      [
+        e.at ?? e.created_at ?? e.timestamp ?? "",
+        e.tool,
+        e.provider ?? e.vendor ?? "",
+        e.profile ?? "",
+        e.status ?? (e.ok === false ? "error" : "ok"),
+        e.duration_ms ?? "",
+        e.cost_usd ?? "",
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+    return [header.join(","), ...rows].join("\n");
+  }
+  const header = ["day", "provider", "calls", "errors", "cost_usd"];
+  const rows = data.by_provider_day.map((r) =>
+    [r.day, r.provider, r.calls, r.errors, r.cost_usd ?? ""].map(csvCell).join(","),
+  );
+  return [header.join(","), ...rows].join("\n");
+}
+
+/** Export usage response and call log events as pretty-printed JSON. */
+export function usageToJson(data: UsageResponse, events: readonly UsageEventRow[] = []): string {
+  return JSON.stringify(
+    {
+      since: data.since,
+      summary: data.summary,
+      by_profile: data.by_profile ?? data.summary.by_profile ?? [],
+      by_provider_day: data.by_provider_day,
+      ...(events.length > 0 ? { events } : {}),
+    },
+    null,
+    2,
+  );
 }

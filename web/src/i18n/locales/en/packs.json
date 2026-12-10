@@ -4,18 +4,13 @@
     "description": "Packs add tools. Add the keys they need, and turn them on or off.",
     "searchLabel": "Search packs",
     "searchPlaceholder": "Search packs and tools",
-    "missingCount": {
-      "one": "{count} pack",
-      "other": "{count} packs"
+    "missingBanner": {
+      "one": "{count} enabled pack still needs a key.",
+      "other": "{count} enabled packs still need keys."
     },
-    "missingVerb": {
-      "one": "is",
-      "other": "are"
-    },
-    "missingSuffix": {
-      "one": "needs a key",
-      "other": "need keys"
-    },
+    "groupCore": "Core",
+    "groupLabs": "Labs & Advanced ({count})",
+    "groupLabsAria": "Labs and advanced packs",
     "showAll": "Show all packs",
     "showThese": "Show these",
     "noMatch": "No packs match",
@@ -103,6 +98,8 @@
     },
     "errorPasteFirst": "Paste the key first.",
     "saved": "{label} saved.",
+    "savedVerified": "{label} verified and saved.",
+    "savedUnverifiable": "{label} saved (could not verify online).",
     "removed": "{label} removed.",
     "set": "Set",
     "setIn": " in {source}",
@@ -112,6 +109,17 @@
     "placeholderNew": "Paste the new key",
     "placeholderFirst": "Paste the key",
     "save": "Save",
+    "saveAndTest": "Save & Test",
+    "test": "Test",
+    "testAria": "Test {label}",
+    "testOk": "Key verified.",
+    "testInvalid": "The provider rejected this key. Check for typos and try again.",
+    "testError": "Could not reach the provider to test this key. You can still click Save.",
+    "testUnverifiable": "This provider does not support live key checks.",
+    "testUnsupported": "Live key testing is not supported by this daemon version.",
+    "verified": "Verified",
+    "invalidBadge": "Invalid",
+    "unverifiableBadge": "Saved",
     "cancel": "Cancel",
     "getKey": "Get a key",
     "replace": "Replace",

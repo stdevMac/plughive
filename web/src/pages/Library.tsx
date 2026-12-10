@@ -15,7 +15,7 @@ import {
   Segmented,
 } from "../components/ui";
 import { t } from "../i18n";
-import { api, errorMessage } from "../lib/api";
+import { ApiError, api, errorMessage } from "../lib/api";
 import { artifactSource, formatBytes, formatRelative, formatTime, formatUsd } from "../lib/format";
 import { useDocumentTitle, useResource } from "../lib/hooks";
 import {
@@ -382,7 +382,45 @@ export function LibraryPage() {
   };
 
   const openIndex = items.findIndex((a) => a.id === openId);
-  const open = openIndex >= 0 ? items[openIndex] : undefined;
+  const [deepArtifact, setDeepArtifact] = useState<Artifact | null>(null);
+  const inPage = openIndex >= 0 ? items[openIndex] : undefined;
+
+  // Deep link (?artifact=<id>) outside the first loaded page or active kind filter: fetch by ID.
+  useEffect(() => {
+    if (!openId || inPage) {
+      setDeepArtifact(null);
+      return;
+    }
+    const ac = new AbortController();
+    void (async () => {
+      try {
+        const res = await api.get<{ artifact?: Artifact }>(
+          `/api/artifacts/${encodeURIComponent(openId)}`,
+          undefined,
+          ac.signal,
+        );
+        if (!ac.signal.aborted && res.artifact) {
+          setDeepArtifact(res.artifact);
+          return;
+        }
+      } catch (e) {
+        if (ac.signal.aborted) return;
+        if (!(e instanceof ApiError && (e.status === 404 || e.status === 405))) return;
+      }
+      // Fallback for older daemons without GET /api/artifacts/:id: scan full list without kind filter.
+      try {
+        const res = await api.get<ArtifactsResponse>("/api/artifacts", { limit: 200 }, ac.signal);
+        if (!ac.signal.aborted) {
+          setDeepArtifact(res.artifacts.find((a) => a.id === openId) ?? null);
+        }
+      } catch {
+        // Ignore; artifact does not exist.
+      }
+    })();
+    return () => ac.abort();
+  }, [openId, inPage]);
+
+  const open = inPage ?? (deepArtifact?.id === openId ? deepArtifact : undefined);
   const total = data.data?.total ?? 0;
   const step = useCallback(
     (dir: -1 | 1) => {
@@ -458,13 +496,16 @@ export function LibraryPage() {
       {open ? (
         <Lightbox
           a={open}
-          onStep={items.length > 1 ? step : null}
+          onStep={openIndex >= 0 && items.length > 1 ? step : null}
           position={
-            items.length > 1 ? t("library.lightbox.position", { index: openIndex + 1, total }) : ""
+            openIndex >= 0 && items.length > 1
+              ? t("library.lightbox.position", { index: openIndex + 1, total })
+              : ""
           }
           onClose={() => setQuery({ artifact: null }, { replace: false })}
           onDeleted={(id) => {
             setItems((cur) => cur.filter((x) => x.id !== id));
+            setDeepArtifact(null);
             setQuery({ artifact: null }, { replace: true });
             data.reload();
           }}

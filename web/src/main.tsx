@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./App";
 import { ErrorBoundary } from "./components/ui";
+import { ensureLocale, getLocale } from "./i18n";
 import { useLocale } from "./i18n/react";
 import { applyTheme, readTheme } from "./lib/theme";
 import "./styles/tokens.css";
@@ -19,11 +20,13 @@ function Root() {
 
 const root = document.getElementById("root");
 if (root) {
-  createRoot(root).render(
-    <StrictMode>
-      <ErrorBoundary>
-        <Root />
-      </ErrorBoundary>
-    </StrictMode>,
-  );
+  void ensureLocale(getLocale()).finally(() => {
+    createRoot(root).render(
+      <StrictMode>
+        <ErrorBoundary>
+          <Root />
+        </ErrorBoundary>
+      </StrictMode>,
+    );
+  });
 }

@@ -1,8 +1,11 @@
 // Building the body for POST /api/mounts from the "Add your own" form.
 import { t } from "../i18n";
 
+export type MountAuthMode = "none" | "header" | "oauth";
+
 export interface AddDraft {
   transport: "http" | "stdio";
+  auth?: MountAuthMode;
   id: string;
   name: string;
   prefix: string;
@@ -15,6 +18,7 @@ export interface AddDraft {
 
 export const EMPTY_MOUNT: AddDraft = {
   transport: "http",
+  auth: "none",
   id: "",
   name: "",
   prefix: "",
@@ -49,7 +53,11 @@ export function mountBody(d: AddDraft): Record<string, unknown> {
   if (d.name.trim()) body.name = d.name.trim();
   if (d.transport === "http") {
     body.url = d.url.trim();
-    if (d.header.trim()) body.headers = { [d.header.trim()]: d.headerValue };
+    if (d.auth === "oauth") {
+      body.auth = "oauth";
+    } else if (d.header.trim()) {
+      body.headers = { [d.header.trim()]: d.headerValue };
+    }
   } else {
     body.command = d.command.trim();
     const args = splitArgs(d.args);

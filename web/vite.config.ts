@@ -49,6 +49,15 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     sourcemap: false,
     target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const m = id.match(/\/src\/i18n\/locales\/([^/]+)\/(?!_meta\.json)[^/]+\.json$/);
+          if (m) return `locale-${m[1]}`;
+          return undefined;
+        },
+      },
+    },
   },
   server: {
     port: 5173,

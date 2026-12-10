@@ -18,6 +18,8 @@ export interface Snippet {
   language: string;
   code: string;
   note?: string;
+  /** Optional 1-click install deeplink (cursor:// or vscode:). */
+  deeplink?: string;
 }
 
 const BARE_KEY = /^[A-Za-z0-9_-]+$/;
@@ -29,6 +31,36 @@ function shellQuote(value: string): string {
 
 function quoteKey(key: string): string {
   return BARE_KEY.test(key) ? key : JSON.stringify(key);
+}
+
+function toBase64Utf8(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/** Cursor 1-click MCP install deeplink (never embeds a plaintext access key). */
+export function cursorInstallUrl(url: string, withKey: boolean, name = "plughive"): string {
+  const cfg = withKey
+    ? { url, headers: { Authorization: "Bearer ${env:PLUGHIVE_ACCESS_KEY}" } }
+    : { url };
+  const params = new URLSearchParams({
+    name,
+    config: toBase64Utf8(JSON.stringify(cfg)),
+  });
+  return `cursor://anysphere.cursor-deeplink/mcp/install?${params.toString()}`;
+}
+
+/** VS Code 1-click MCP install URI (never embeds a plaintext access key). */
+export function vscodeInstallUrl(url: string, withKey: boolean, name = "plughive"): string {
+  const cfg = {
+    name,
+    type: "http",
+    url,
+    ...(withKey ? { headers: { Authorization: "Bearer ${env:PLUGHIVE_ACCESS_KEY}" } } : {}),
+  };
+  return `vscode:mcp/install?${encodeURIComponent(JSON.stringify(cfg))}`;
 }
 
 export function connectSnippets(url: string, withKey: boolean, name = "plughive"): Snippet[] {
@@ -56,6 +88,7 @@ export function connectSnippets(url: string, withKey: boolean, name = "plughive"
   const shellName = shellQuote(name);
   const shellUrl = shellQuote(url);
   const configKey = quoteKey(name);
+  const headers = withKey ? { headers: { Authorization: auth } } : {};
 
   return [
     {
@@ -92,7 +125,36 @@ export function connectSnippets(url: string, withKey: boolean, name = "plughive"
       where: "~/.cursor/mcp.json",
       language: "json",
       code: json({
-        mcpServers: { [name]: { url, ...(withKey ? { headers: { Authorization: auth } } : {}) } },
+        mcpServers: { [name]: { url, ...headers } },
+      }),
+      deeplink: cursorInstallUrl(url, withKey, name),
+    },
+    {
+      id: "vscode",
+      label: "VS Code",
+      where: ".vscode/mcp.json",
+      language: "json",
+      code: json({
+        servers: { [name]: { type: "http", url, ...headers } },
+      }),
+      deeplink: vscodeInstallUrl(url, withKey, name),
+    },
+    {
+      id: "windsurf",
+      label: "Windsurf",
+      where: "~/.codeium/windsurf/mcp_config.json",
+      language: "json",
+      code: json({
+        mcpServers: { [name]: { serverUrl: url, ...headers } },
+      }),
+    },
+    {
+      id: "zed",
+      label: "Zed",
+      where: "~/.config/zed/settings.json",
+      language: "json",
+      code: json({
+        context_servers: { [name]: { source: "custom", url, ...headers } },
       }),
     },
     {
@@ -105,6 +167,33 @@ export function connectSnippets(url: string, withKey: boolean, name = "plughive"
         `url = ${JSON.stringify(url)}`,
         ...(withKey ? [`http_headers = { "Authorization" = ${JSON.stringify(auth)} }`] : []),
       ].join("\n"),
+    },
+    {
+      id: "opencode",
+      label: "OpenCode",
+      where: "~/.config/opencode/opencode.json",
+      language: "json",
+      code: json({
+        mcp: { [name]: { type: "remote", url, ...headers } },
+      }),
+    },
+    {
+      id: "gemini-cli",
+      label: "Gemini CLI",
+      where: "~/.gemini/settings.json",
+      language: "json",
+      code: json({
+        mcpServers: { [name]: { httpUrl: url, ...headers } },
+      }),
+    },
+    {
+      id: "antigravity",
+      label: "Antigravity",
+      where: "~/.gemini/antigravity/mcp_config.json",
+      language: "json",
+      code: json({
+        mcpServers: { [name]: { serverUrl: url, ...headers } },
+      }),
     },
     {
       id: "hermes",

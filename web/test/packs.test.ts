@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { initialConsentGrants, toggleConsentGrant, toolNeedsConfirm } from "../src/lib/packs";
+import {
+  initialConsentGrants,
+  isLabsPack,
+  toggleConsentGrant,
+  toolNeedsConfirm,
+} from "../src/lib/packs";
 
 describe("consent secret grants (N-L1)", () => {
   it("excludes non-grantable secrets even when required or previously granted", () => {
@@ -32,5 +37,13 @@ describe("toolNeedsConfirm (D-M14)", () => {
       toolNeedsConfirm({ annotations: { readOnlyHint: true, destructiveHint: false }, tags: [] }),
     ).toBe(false);
     expect(toolNeedsConfirm({ annotations: null, tags: ["paid"] })).toBe(false);
+  });
+
+  it("classifies Labs / Advanced packs separately from core packs", () => {
+    for (const id of ["x402", "machines", "cli-bridge", "sandbox"]) {
+      expect(isLabsPack({ id })).toBe(true);
+    }
+    expect(isLabsPack({ id: "fal" })).toBe(false);
+    expect(isLabsPack({ id: "web" })).toBe(false);
   });
 });

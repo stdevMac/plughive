@@ -1,7 +1,8 @@
 // Mounts: other MCP servers whose tools plughive passes through.
-import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type FormEvent, useMemo, useState } from "react";
 import { Dialog } from "../components/Dialog";
 import { SecretEditor } from "../components/SecretEditor";
+import { IntegrationsTabs } from "../components/SectionTabs";
 import { SmartMountsCard } from "../components/SmartMounts";
 import { useToast } from "../components/Toast";
 import {
@@ -26,135 +27,16 @@ import { useDocumentTitle, useResource } from "../lib/hooks";
 import {
   type AddDraft,
   EMPTY_MOUNT,
+  type MountAuthMode,
   NEEDS_SIGN_IN,
   mountBody,
   mountState,
   needsSignIn,
   slug,
 } from "../lib/mounts";
+import { useMountOAuthSignIn } from "../lib/oauth";
 import { useRouter } from "../lib/router";
 import type { MountInfo, SecretRow } from "../lib/types";
-
-/** How often the page asks whether a sign-in in the other tab has finished. */
-const SIGN_IN_POLL_MS = 2000;
-/** The daemon forgets a sign-in after ten minutes; stop asking a little later. */
-const SIGN_IN_POLL_LIMIT_MS = 11 * 60_000;
-
-interface OAuthStatus {
-  signed_in: boolean;
-  pending: boolean;
-  connected: boolean;
-  error: string | null;
-}
-
-/**
- * Sign in to an OAuth mount: the vendor's page opens in a new tab, the vendor
- * sends the browser back to the daemon, and this polls until that happened.
- */
-function useSignIn(mount: MountInfo, onDone: () => void) {
-  const toast = useToast();
-  const [busy, setBusy] = useState<"start" | "signout" | null>(null);
-  const [waiting, setWaiting] = useState(false);
-  const timer = useRef<number | null>(null);
-  const stop = () => {
-    if (timer.current !== null) window.clearTimeout(timer.current);
-    timer.current = null;
-    setWaiting(false);
-  };
-  // Leaving the page stops the polling (only the timer: no state to set on an unmounted row).
-  useEffect(
-    () => () => {
-      if (timer.current !== null) window.clearTimeout(timer.current);
-    },
-    [],
-  );
-
-  const poll = (until: number) => {
-    timer.current = window.setTimeout(async () => {
-      try {
-        const s = await api.get<OAuthStatus>(`/api/mounts/${mount.id}/oauth`);
-        if (s.signed_in) {
-          stop();
-          toast.ok(t("mounts.signIn.signedInTo", { name: mount.name }));
-          onDone();
-          return;
-        }
-        if (!s.pending) {
-          // Refused, cancelled or expired: the callback page said why.
-          stop();
-          onDone();
-          return;
-        }
-      } catch {
-        // The daemon may be restarting: keep asking until the time is up.
-      }
-      if (Date.now() < until) poll(until);
-      else stop();
-    }, SIGN_IN_POLL_MS);
-  };
-
-  const signIn = async () => {
-    // Open the tab inside the click, so no popup blocker stops it; the address follows.
-    const tab = window.open("about:blank", "_blank");
-    // Cut the opener link before anything async runs, so the new page can
-    // never reach back into this one.
-    if (tab) tab.opener = null;
-    setBusy("start");
-    try {
-      const r = await api.post<{ authorization_url: string }>(
-        `/api/mounts/${mount.id}/oauth/start`,
-        {},
-      );
-      // The daemon takes the address from the vendor's OAuth metadata, but
-      // check the scheme anyway: only an http(s) url may be navigated to.
-      let target: URL | null = null;
-      try {
-        const u = new URL(r.authorization_url);
-        if (u.protocol === "https:" || u.protocol === "http:") target = u;
-      } catch {
-        target = null;
-      }
-      if (!target) {
-        tab?.close();
-        toast.error(t("mounts.signIn.badLink"));
-        return;
-      }
-      if (tab) {
-        tab.location.href = target.href;
-      } else {
-        // No tab: a popup blocker, or the desktop app, which hands the address to
-        // the default browser and keeps this page. Keep watching either way, so
-        // the row turns on by itself once the sign-in finishes.
-        window.location.assign(target.href);
-      }
-      setWaiting(true);
-      onDone();
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      poll(Date.now() + SIGN_IN_POLL_LIMIT_MS);
-    } catch (e) {
-      tab?.close();
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  const signOut = async () => {
-    setBusy("signout");
-    stop();
-    try {
-      await api.del(`/api/mounts/${mount.id}/oauth`);
-      toast.ok(t("mounts.signIn.signedOutOf", { name: mount.name }));
-      onDone();
-    } catch (e) {
-      toast.error(errorMessage(e));
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return { busy, waiting, signIn, signOut };
-}
 
 /** The host of a remote server URL; the full URL (with any key reference) stays in the tooltip. */
 function hostOf(url: string | undefined | null): string {
@@ -176,7 +58,7 @@ function MountRow({
   const [busy, setBusy] = useState(false);
   const [showKeys, setShowKeys] = useState(false);
   const oauth = mount.oauth ?? null;
-  const signIn = useSignIn(mount, () => {
+  const signIn = useMountOAuthSignIn(mount, () => {
     onChanged(null);
     catalogChanged();
   });
@@ -255,7 +137,17 @@ function MountRow({
             <p className="small mount-error mono">{mount.error}</p>
           ) : null}
           {oauth && signIn.waiting ? (
-            <p className="small muted">{t("mounts.signIn.finish")}</p>
+            <p className="small muted">
+              {t("mounts.signIn.finish")}
+              {signIn.blockedUrl ? (
+                <>
+                  {" "}
+                  <ExternalLink href={signIn.blockedUrl}>
+                    {t("mounts.signIn.openPageFallback")}
+                  </ExternalLink>
+                </>
+              ) : null}
+            </p>
           ) : null}
           {oauth && signInNeeded && mount.enabled && !signIn.waiting ? (
             <p className="small warn-text">
@@ -475,28 +367,42 @@ function AddMountDialog({
                 inputMode="url"
               />
             </FieldRow>
-            <div className="grid-2">
-              <FieldRow
-                label={t("mounts.add.fields.header")}
-                htmlFor="m-header"
-                error={issues.headers}
-              >
-                <TextInput
-                  id="m-header"
-                  value={d.header}
-                  onChange={(e) => set("header")(e.target.value)}
-                  placeholder="Authorization"
-                />
-              </FieldRow>
-              <FieldRow label={t("mounts.add.fields.headerValue")} htmlFor="m-header-value">
-                <TextInput
-                  id="m-header-value"
-                  value={d.headerValue}
-                  onChange={(e) => set("headerValue")(e.target.value)}
-                  placeholder="Bearer ${secret:NOTES_KEY}"
-                />
-              </FieldRow>
-            </div>
+            <Segmented<MountAuthMode>
+              label={t("mounts.add.auth.label")}
+              value={d.auth ?? "none"}
+              onChange={(v) => setD((x) => ({ ...x, auth: v }))}
+              options={[
+                { value: "none", label: t("mounts.add.auth.none") },
+                { value: "oauth", label: t("mounts.add.auth.oauth") },
+                { value: "header", label: t("mounts.add.auth.header") },
+              ]}
+            />
+            {d.auth === "oauth" ? (
+              <p className="small muted">{t("mounts.add.auth.oauthHint")}</p>
+            ) : d.auth === "header" ? (
+              <div className="grid-2">
+                <FieldRow
+                  label={t("mounts.add.fields.header")}
+                  htmlFor="m-header"
+                  error={issues.headers}
+                >
+                  <TextInput
+                    id="m-header"
+                    value={d.header}
+                    onChange={(e) => set("header")(e.target.value)}
+                    placeholder="Authorization"
+                  />
+                </FieldRow>
+                <FieldRow label={t("mounts.add.fields.headerValue")} htmlFor="m-header-value">
+                  <TextInput
+                    id="m-header-value"
+                    value={d.headerValue}
+                    onChange={(e) => set("headerValue")(e.target.value)}
+                    placeholder="Bearer ${secret:NOTES_KEY}"
+                  />
+                </FieldRow>
+              </div>
+            ) : null}
           </>
         ) : (
           <>
@@ -599,6 +505,7 @@ export function MountsPage() {
 
   return (
     <>
+      <IntegrationsTabs />
       <PageHeader
         title={t("mounts.page.title")}
         description={t("mounts.page.description")}

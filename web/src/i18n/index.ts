@@ -24,13 +24,19 @@ export interface LocaleInfo {
   name: string;
 }
 
-const files = import.meta.glob("./locales/*/*.json", { eager: true, import: "default" }) as Record<
-  string,
-  Tree
->;
+const metaFiles = import.meta.glob("./locales/*/_meta.json", {
+  eager: true,
+  import: "default",
+}) as Record<string, Record<string, unknown>>;
+
+const localeFiles = import.meta.glob(["./locales/*/*.json", "!./locales/*/_meta.json"], {
+  import: "default",
+}) as Record<string, () => Promise<Tree>>;
 
 const catalogs = new Map<string, Messages>();
+const loading = new Map<string, Promise<void>>();
 const meta = new Map<string, LocaleInfo>();
+const filesByLocale = new Map<string, Array<{ file: string; load: () => Promise<Tree> }>>();
 
 function flatten(tree: Tree, prefix: string, out: Messages): void {
   for (const [k, v] of Object.entries(tree)) {
@@ -40,31 +46,64 @@ function flatten(tree: Tree, prefix: string, out: Messages): void {
   }
 }
 
-const FILE_PATH = /\.\/locales\/([^/]+)\/([^/]+)\.json$/;
+const META_PATH = /\.\/locales\/([^/]+)\/_meta\.json$/;
+for (const [path, data] of Object.entries(metaFiles)) {
+  const m = path.match(META_PATH);
+  if (!m) continue;
+  const code = m[1] as string;
+  meta.set(code, { code, name: String(data?.name ?? code) });
+}
 
-for (const [path, tree] of Object.entries(files)) {
+const FILE_PATH = /\.\/locales\/([^/]+)\/([^/]+)\.json$/;
+for (const [path, load] of Object.entries(localeFiles)) {
   const m = path.match(FILE_PATH);
   if (!m) continue;
   const code = m[1] as string;
   const file = m[2] as string;
-  if (file === "_meta") {
-    meta.set(code, { code, name: String((tree as Record<string, unknown>).name ?? code) });
-    continue;
-  }
-  let cat = catalogs.get(code);
-  if (!cat) {
-    cat = {};
-    catalogs.set(code, cat);
-  }
-  flatten(tree, file, cat);
+  const list = filesByLocale.get(code) ?? [];
+  list.push({ file, load });
+  filesByLocale.set(code, list);
+  if (!meta.has(code)) meta.set(code, { code, name: code });
 }
 
 export const DEFAULT_LOCALE = "en";
 const STORAGE_KEY = "plughive.locale";
 
+function hasLocale(code: string): boolean {
+  return filesByLocale.has(code);
+}
+
+/** Load one locale's JSON bundle on demand (deduplicated). */
+export async function loadLocale(code: string): Promise<void> {
+  if (!hasLocale(code) || catalogs.has(code)) return;
+  const pending = loading.get(code);
+  if (pending) return pending;
+  const entries = filesByLocale.get(code) ?? [];
+  const task = Promise.all(
+    entries.map(async ({ file, load }) => ({ file, tree: await load() })),
+  ).then((loaded) => {
+    const cat: Messages = {};
+    for (const { file, tree } of loaded) flatten(tree, file, cat);
+    catalogs.set(code, cat);
+    loading.delete(code);
+  });
+  loading.set(code, task);
+  return task;
+}
+
+/** Load the active locale (and English fallback when needed) before rendering. */
+export async function ensureLocale(code: string = current): Promise<void> {
+  const target = hasLocale(code) ? code : DEFAULT_LOCALE;
+  if (target === DEFAULT_LOCALE) {
+    await loadLocale(DEFAULT_LOCALE);
+  } else {
+    await Promise.all([loadLocale(DEFAULT_LOCALE), loadLocale(target)]);
+  }
+}
+
 /** The languages there are translations for, English first, then by name. */
 export function availableLocales(): LocaleInfo[] {
-  return [...catalogs.keys()]
+  return [...filesByLocale.keys()]
     .map((code) => meta.get(code) ?? { code, name: code })
     .sort((a, b) =>
       a.code === DEFAULT_LOCALE ? -1 : b.code === DEFAULT_LOCALE ? 1 : a.name.localeCompare(b.name),
@@ -73,7 +112,7 @@ export function availableLocales(): LocaleInfo[] {
 
 /** The best supported language for a list of preferred ones ("es-MX" -> "es"). */
 export function matchLocale(preferred: readonly string[]): string {
-  const codes = [...catalogs.keys()];
+  const codes = [...filesByLocale.keys()];
   const base = (c: string) => c.split("-")[0]?.toLowerCase();
   for (const p of preferred) {
     const exact = codes.find((c) => c.toLowerCase() === p.toLowerCase());
@@ -84,19 +123,35 @@ export function matchLocale(preferred: readonly string[]): string {
   return DEFAULT_LOCALE;
 }
 
-function initialLocale(): string {
-  try {
-    const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
-    if (saved && catalogs.has(saved)) return saved;
-  } catch {
-    // Storage can be unavailable (private window).
-  }
+/** The browser's preferred supported language, ignoring any saved override. */
+export function browserLocale(preferred?: readonly string[]): string {
+  if (preferred) return matchLocale(preferred);
   const nav = globalThis.navigator;
   return matchLocale(nav?.languages?.length ? nav.languages : nav?.language ? [nav.language] : []);
 }
 
+/** Show the first-run language prompt only when the browser prefers a non-English supported locale and none is saved. */
+export function shouldShowLanguageWelcome(preferred?: readonly string[]): boolean {
+  if (hasChosenLocale()) return false;
+  return browserLocale(preferred) !== DEFAULT_LOCALE;
+}
+
+function initialLocale(): string {
+  try {
+    const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
+    if (saved && hasLocale(saved)) return saved;
+  } catch {
+    // Storage can be unavailable (private window).
+  }
+  return browserLocale();
+}
+
 let current = initialLocale();
 const listeners = new Set<() => void>();
+
+function notify(): void {
+  for (const l of listeners) l();
+}
 
 function applyToDocument(): void {
   if (typeof document !== "undefined") document.documentElement.lang = current;
@@ -109,7 +164,8 @@ export function getLocale(): string {
 
 /** Switch language, remember the choice, and tell subscribers (the app re-renders). */
 export function setLocale(code: string): void {
-  if (!catalogs.has(code) || code === current) return;
+  if (!hasLocale(code)) return;
+  const changed = code !== current;
   current = code;
   try {
     globalThis.localStorage?.setItem(STORAGE_KEY, code);
@@ -117,14 +173,20 @@ export function setLocale(code: string): void {
     // The choice lasts for this page.
   }
   applyToDocument();
-  for (const l of listeners) l();
+  if (catalogs.has(code)) {
+    if (changed) notify();
+  } else {
+    void ensureLocale(code).then(() => {
+      if (current === code) notify();
+    });
+  }
 }
 
 /** Whether someone picked a language here (vs. it being guessed from the browser). */
 export function hasChosenLocale(): boolean {
   try {
     const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
-    return !!saved && catalogs.has(saved);
+    return !!saved && hasLocale(saved);
   } catch {
     return false;
   }

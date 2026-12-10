@@ -72,5 +72,32 @@
     "key": "Add the key",
     "login": "Connect {name}",
     "default": "Switch on {name}"
+  },
+  "removeDialog": {
+    "title": "Remove {name}?",
+    "body": "plughive removes its managed copy from its tools folder. You can install it again any time.",
+    "keep": "Keep it",
+    "confirm": "Remove"
+  },
+  "tags": {
+    "agent": "Agent",
+    "audio": "Audio",
+    "container": "Container",
+    "dictation": "Dictation",
+    "document": "Document",
+    "download": "Download",
+    "image": "Image",
+    "llm": "LLM",
+    "model": "Model",
+    "music": "Music",
+    "ocr": "OCR",
+    "office": "Office",
+    "pdf": "PDF",
+    "python": "Python",
+    "sandbox": "Sandbox",
+    "speech": "Speech",
+    "transcribe": "Transcribe",
+    "upscale": "Upscale",
+    "video": "Video"
   }
 }

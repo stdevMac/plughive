@@ -38,6 +38,7 @@
     "dataFolderPath": "Ruta de la carpeta de datos",
     "notReported": "No informado",
     "providerKeys": "Claves de proveedor",
+    "keychainService": "servicio",
     "runningFor": "En marcha desde hace",
     "nodejs": "Node.js",
     "danger": "Cualquiera en tu red puede usar este servidor. Define PLUGHIVE_ACCESS_KEY y reinícialo."

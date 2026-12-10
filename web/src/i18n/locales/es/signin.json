@@ -9,9 +9,12 @@
   "tokenLabel": "Token de administración",
   "tokenAria": "token de administración",
   "submit": "Iniciar sesión",
+  "commandHint": "O ejecuta esto en tu terminal para abrir un enlace nuevo de inicio de sesión:",
+  "commandLabel": "Comando para abrir el panel",
   "foot": {
     "before": "El token está en el archivo ",
     "middle": " de la carpeta de datos, normalmente ",
+    "desktopPath": "<datos de la app>/daemon/admin-token",
     "after": ". Al iniciar sesión se crea una cookie de sesión; la página no guarda el token."
   },
   "errors": {

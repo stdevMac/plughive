@@ -38,7 +38,8 @@
     "connectAria": "Conectar {name}",
     "signOut": "Cerrar sesión",
     "signOutAria": "Cerrar sesión en {name}",
-    "badLink": "El enlace de inicio de sesión que devolvió el daemon no es una dirección http(s)."
+    "badLink": "El enlace de inicio de sesión que devolvió el daemon no es una dirección http(s).",
+    "openPageFallback": "Abrir página de inicio de sesión"
   },
   "notMountable": {
     "setKey": "Configura su clave primero para activarlo.",
@@ -97,6 +98,13 @@
     "reach": {
       "label": "Cómo llegar a él",
       "http": "Servidor remoto (HTTP)"
+    },
+    "auth": {
+      "label": "Autenticación",
+      "none": "Ninguna",
+      "oauth": "OAuth",
+      "header": "Cabecera / clave API",
+      "oauthHint": "Usa el inicio de sesión OAuth de MCP. Tras añadirlo, pulsa Conectar en la fila del servidor para iniciar sesión."
     },
     "fields": {
       "name": "Nombre",

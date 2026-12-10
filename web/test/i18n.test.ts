@@ -1,7 +1,15 @@
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { availableLocales, catalog, getLocale, matchLocale, setLocale, t } from "../src/i18n";
+import {
+  availableLocales,
+  catalog,
+  getLocale,
+  matchLocale,
+  setLocale,
+  shouldShowLanguageWelcome,
+  t,
+} from "../src/i18n";
 
 const SRC = join(__dirname, "..", "src");
 const placeholders = (s: string) => [...s.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
@@ -86,5 +94,21 @@ describe("t", () => {
     expect(matchLocale(["es-MX", "en"])).toBe("es");
     expect(matchLocale(["fr-FR"])).toBe("en");
     expect(matchLocale([])).toBe("en");
+  });
+
+  it("hides LanguageWelcome for English browsers and shows it for unset Spanish browsers", () => {
+    expect(shouldShowLanguageWelcome(["en-US"])).toBe(false);
+    expect(shouldShowLanguageWelcome(["fr-FR"])).toBe(false);
+    expect(shouldShowLanguageWelcome(["es-ES", "en"])).toBe(true);
+  });
+
+  it("formats packs missing-key banner cleanly in English and Spanish without sentence splicing", () => {
+    setLocale("en");
+    expect(t("packs.page.missingBanner", { count: 1 })).toBe("1 enabled pack still needs a key.");
+    expect(t("packs.page.missingBanner", { count: 3 })).toBe("3 enabled packs still need keys.");
+    setLocale("es");
+    const esMsg = t("packs.page.missingBanner", { count: 3 });
+    expect(esMsg).toBe("3 paquetes activados aún necesitan claves.");
+    expect(esMsg).not.toMatch(/\bthat\b|\bon still\b/);
   });
 });

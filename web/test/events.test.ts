@@ -18,6 +18,14 @@ class FakeEventSource implements EventSourceLike {
   emitError(): void {
     this.onerror?.(new Event("error"));
   }
+
+  emit(type: string, data?: string): void {
+    const ev =
+      data !== undefined
+        ? (Object.assign(new Event(type), { data }) as MessageEvent<string>)
+        : new Event(type);
+    for (const l of this.listeners.get(type) ?? []) l(ev);
+  }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -135,5 +143,47 @@ describe("createEventManager (D-M14)", () => {
     expect(aborted).toBe(true);
     expect(mgr.getState()).toBe("closed");
     unsub();
+  });
+
+  it("emits agent SSE events and notifies reconnect listeners on subsequent hello frames", async () => {
+    vi.useFakeTimers();
+    const sources: FakeEventSource[] = [];
+    const client = createApi(
+      async () =>
+        new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    const mgr = createEventManager({
+      client,
+      createSource: () => {
+        const es = new FakeEventSource();
+        sources.push(es);
+        return es;
+      },
+    });
+    const onAgent = vi.fn();
+    const onReconnect = vi.fn();
+    const unsubA = mgr.subscribe("agent", onAgent);
+    const unsubR = mgr.subscribeReconnect(onReconnect);
+
+    // Initial hello should not fire reconnect.
+    sources[0]?.emit("hello", "{}");
+    expect(onReconnect).not.toHaveBeenCalled();
+
+    // Agent event reaches subscribers immediately.
+    sources[0]?.emit("agent", JSON.stringify({ names: ["cursor", "claude-code"], count: 2 }));
+    expect(onAgent).toHaveBeenCalledWith({ names: ["cursor", "claude-code"], count: 2 });
+
+    // Disconnect and reconnect -> second hello fires reconnect resync callback.
+    sources[0]?.emitError();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(sources).toHaveLength(2);
+    sources[1]?.emit("hello", "{}");
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+
+    unsubA();
+    unsubR();
   });
 });

@@ -72,5 +72,32 @@
     "key": "Añadir la clave",
     "login": "Conectar {name}",
     "default": "Activar {name}"
+  },
+  "removeDialog": {
+    "title": "¿Quitar {name}?",
+    "body": "plughive elimina su copia gestionada de la carpeta de herramientas. Puedes volver a instalarlo cuando quieras.",
+    "keep": "Mantenerlo",
+    "confirm": "Quitar"
+  },
+  "tags": {
+    "agent": "Agente",
+    "audio": "Audio",
+    "container": "Contenedor",
+    "dictation": "Dictado",
+    "document": "Documento",
+    "download": "Descarga",
+    "image": "Imagen",
+    "llm": "LLM",
+    "model": "Modelo",
+    "music": "Música",
+    "ocr": "OCR",
+    "office": "Ofimática",
+    "pdf": "PDF",
+    "python": "Python",
+    "sandbox": "Entorno aislado",
+    "speech": "Voz",
+    "transcribe": "Transcripción",
+    "upscale": "Reescalado",
+    "video": "Vídeo"
   }
 }

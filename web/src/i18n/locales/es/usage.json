@@ -68,6 +68,34 @@
     "list": "Uso por herramienta",
     "more": "Mostrando las {shown} más usadas de {total} herramientas."
   },
+  "profile": {
+    "title": "Por perfil",
+    "list": "Uso por perfil"
+  },
+  "export": {
+    "csv": "Exportar CSV",
+    "json": "Exportar JSON"
+  },
+  "log": {
+    "title": "Registro reciente de llamadas",
+    "refresh": "Actualizar",
+    "caption": "Llamadas recientes a herramientas",
+    "empty": "No hay llamadas registradas que coincidan.",
+    "toolLabel": "Filtrar por herramienta",
+    "toolPlaceholder": "Filtrar por herramienta…",
+    "profileLabel": "Filtrar por perfil",
+    "profilePlaceholder": "Filtrar por perfil…",
+    "statusLabel": "Estado de la llamada",
+    "statusAll": "Todas",
+    "statusOk": "Correctas",
+    "statusError": "Fallidas",
+    "colTime": "Cuándo",
+    "colTool": "Herramienta",
+    "colProfile": "Perfil",
+    "colStatus": "Estado",
+    "colDuration": "Duración",
+    "colCost": "Coste est."
+  },
   "health": {
     "title": "Servicios ocupados",
     "rateLimited": "Límite alcanzado, reintenta {when}",

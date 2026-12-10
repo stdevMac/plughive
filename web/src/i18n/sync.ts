@@ -8,7 +8,7 @@
 //   the daemon wins; if none is saved yet, a choice made here (say, on the
 //   sign-in page) is saved instead. A guess from the browser is never saved.
 import { api } from "../lib/api";
-import { getLocale, hasChosenLocale, matchLocale, setLocale } from "./index";
+import { ensureLocale, getLocale, hasChosenLocale, matchLocale, setLocale } from "./index";
 
 interface PreferencesResponse {
   ok: boolean;
@@ -27,8 +27,10 @@ async function save(code: string): Promise<void> {
 
 /** Switch language from a picker, and share it with the daemon when signed in. */
 export function chooseLocale(code: string): void {
-  setLocale(code);
-  if (signedIn && getLocale() === code) void save(code);
+  void ensureLocale(code).then(() => {
+    setLocale(code);
+    if (signedIn && getLocale() === code) void save(code);
+  });
 }
 
 /** After sign-in: adopt the daemon's saved language, or share the one chosen here. */
@@ -44,7 +46,10 @@ export async function syncLocaleFromDaemon(): Promise<void> {
   // A language this dashboard has no translation for (matchLocale fell back): keep ours.
   const usable = code && (code !== "en" || saved?.split("-")[0] === "en");
   if (usable) {
-    if (code !== getLocale()) setLocale(code);
+    if (code !== getLocale()) {
+      await ensureLocale(code);
+      setLocale(code);
+    }
   } else if (!saved && hasChosenLocale()) {
     await save(getLocale());
   }

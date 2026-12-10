@@ -14,10 +14,16 @@ export interface PackEvent {
   providers: number;
 }
 
+export interface AgentEvent {
+  names: string[];
+  count: number;
+}
+
 type Handlers = {
   job: (j: JobView) => void;
   pack: (p: PackEvent) => void;
   approval: (a: ApprovalEvent) => void;
+  agent: (a: AgentEvent) => void;
 };
 type Kind = keyof Handlers;
 
@@ -39,7 +45,9 @@ export function createEventManager(deps: EventsDeps = {}) {
     job: new Set(),
     pack: new Set(),
     approval: new Set(),
+    agent: new Set(),
   };
+  const reconnectListeners = new Set<() => void>();
   const stateListeners = new Set<() => void>();
   let source: EventSourceLike | null = null;
   let state: StreamState = "closed";
@@ -48,6 +56,7 @@ export function createEventManager(deps: EventsDeps = {}) {
   let probeAbort: AbortController | null = null;
   let generation = 0;
   let backoff = 1000;
+  let hasConnected = false;
 
   const client = deps.client ?? api;
   const createSource =
@@ -80,7 +89,12 @@ export function createEventManager(deps: EventsDeps = {}) {
     source = es;
     es.addEventListener("hello", () => {
       backoff = 1000;
+      const reconnected = hasConnected;
+      hasConnected = true;
       setState("open");
+      if (reconnected) {
+        for (const l of reconnectListeners) l();
+      }
     });
     es.addEventListener("job", (e) => {
       try {
@@ -102,6 +116,16 @@ export function createEventManager(deps: EventsDeps = {}) {
       try {
         const a = JSON.parse((e as MessageEvent<string>).data) as ApprovalEvent;
         for (const l of listeners.approval) l(a);
+      } catch {
+        // skipped
+      }
+    });
+    es.addEventListener("agent", (e) => {
+      try {
+        const a = JSON.parse((e as MessageEvent<string>).data) as AgentEvent;
+        if (Array.isArray(a?.names)) {
+          for (const l of listeners.agent) l(a);
+        }
       } catch {
         // skipped
       }
@@ -133,6 +157,7 @@ export function createEventManager(deps: EventsDeps = {}) {
 
   function close() {
     generation++;
+    hasConnected = false;
     if (retry) clearTimeout(retry);
     retry = null;
     probeAbort?.abort();
@@ -153,8 +178,20 @@ export function createEventManager(deps: EventsDeps = {}) {
     };
   }
 
+  function subscribeReconnect(fn: () => void): () => void {
+    reconnectListeners.add(fn);
+    users++;
+    open();
+    return () => {
+      reconnectListeners.delete(fn);
+      users--;
+      if (users === 0) close();
+    };
+  }
+
   return {
     subscribe,
+    subscribeReconnect,
     close,
     getState: () => state,
     subscribeState: (cb: () => void) => {
@@ -174,6 +211,13 @@ export function useEvent<K extends Kind>(kind: K, handler: Handlers[K]): void {
     const fn = ((x: never) => (ref.current as (v: never) => void)(x)) as Handlers[K];
     return manager.subscribe(kind, fn);
   }, [kind]);
+}
+
+/** Call a handler whenever the SSE stream reconnects after a drop or daemon restart. */
+export function useEventReconnect(handler: () => void): void {
+  const ref = useRef(handler);
+  ref.current = handler;
+  useEffect(() => manager.subscribeReconnect(() => ref.current()), []);
 }
 
 export function useStreamState(): StreamState {

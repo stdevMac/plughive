@@ -1,6 +1,7 @@
-// Usage: calls and estimated spend, by day, provider and tool.
+// Usage: calls, estimated spend, per-profile breakdown, live call log, and export.
 import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
+import { ActivityTabs } from "../components/SectionTabs";
 import { SpendCaps } from "../components/SpendCaps";
 import {
   Badge,
@@ -11,13 +12,21 @@ import {
   Loading,
   PageHeader,
   Segmented,
+  TextInput,
 } from "../components/ui";
 import { getLocale, t } from "../i18n";
-import { api } from "../lib/api";
-import { displayName, formatNumber, formatRelative, formatTime, formatUsd } from "../lib/format";
+import { ApiError, api } from "../lib/api";
+import {
+  displayName,
+  formatDuration,
+  formatNumber,
+  formatRelative,
+  formatTime,
+  formatUsd,
+} from "../lib/format";
 import { useDocumentTitle, useResource } from "../lib/hooks";
 import { Link, useRouter } from "../lib/router";
-import type { UsageResponse } from "../lib/types";
+import type { UsageEventRow, UsageResponse } from "../lib/types";
 import {
   type DayPoint,
   type Range,
@@ -25,6 +34,8 @@ import {
   niceMax,
   providerTotals,
   sinceFor,
+  usageToCsv,
+  usageToJson,
 } from "../lib/usage";
 
 type Metric = "cost" | "calls";
@@ -221,6 +232,18 @@ function BarList({ rows, metric, label }: { rows: BarRow[]; metric: Metric; labe
   );
 }
 
+function downloadBlob(filename: string, content: string, mime: string): void {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function UsagePage() {
   useDocumentTitle(t("usage.title"));
   const { query, setQuery } = useRouter();
@@ -228,28 +251,101 @@ export function UsagePage() {
   // Until the person picks, show spend only when there is some.
   const [metricChoice, setMetric] = useState<Metric | null>(null);
   const [provider, setProvider] = useState<string>("");
+  const [logProfile, setLogProfile] = useState("");
+  const [logTool, setLogTool] = useState("");
+  const [logStatus, setLogStatus] = useState<"all" | "ok" | "error">("all");
   const since = useMemo(() => sinceFor(range), [range]);
   const data = useResource(
     (signal) => api.get<UsageResponse>("/api/usage", { since, limit: 2000 }, signal),
     [since],
   );
+  const eventsRes = useResource(
+    async (signal) => {
+      try {
+        const r = await api.get<{ events: UsageEventRow[] }>(
+          "/api/usage/events",
+          {
+            limit: 100,
+            profile: logProfile.trim() || undefined,
+            tool: logTool.trim() || undefined,
+            status: logStatus === "all" ? undefined : logStatus,
+          },
+          signal,
+        );
+        return { supported: true, events: r.events ?? [] };
+      } catch (e) {
+        if (e instanceof ApiError && (e.status === 404 || e.status === 405)) {
+          return { supported: false, events: [] as UsageEventRow[] };
+        }
+        throw e;
+      }
+    },
+    [logProfile, logTool, logStatus],
+  );
 
   const rows = data.data?.by_provider_day ?? [];
   const providers = useMemo(() => providerTotals(rows), [rows]);
+
+  // Clear hidden/stale provider filter whenever range changes or selected provider disappears.
+  useEffect(() => {
+    if (provider && (providers.length <= 1 || !providers.some((p) => p.provider === provider))) {
+      setProvider("");
+    }
+  }, [provider, providers]);
+
+  const activeProvider =
+    provider && providers.length > 1 && providers.some((p) => p.provider === provider)
+      ? provider
+      : "";
   const points = useMemo(
-    () => daySeries(rows, range, { provider: provider || null }),
-    [rows, range, provider],
+    () => daySeries(rows, range, { provider: activeProvider || null }),
+    [rows, range, activeProvider],
   );
   const s = data.data?.summary;
+  const byProfile = data.data?.by_profile ?? s?.by_profile ?? [];
   const metric: Metric = metricChoice ?? ((s?.total_cost_usd ?? 0) > 0 ? "cost" : "calls");
   const chartTotal = points.reduce((n, p) => n + (metric === "cost" ? p.cost : p.calls), 0);
   const calls = s?.total_calls ?? 0;
   const errorRate = calls > 0 ? Math.round(((s?.error_calls ?? 0) / calls) * 100) : 0;
   const health = s?.rate_limits ?? [];
+  const events = eventsRes.data?.events ?? [];
+
+  const exportCsv = () => {
+    if (!data.data) return;
+    downloadBlob(
+      `plughive-usage-${range}.csv`,
+      usageToCsv(data.data, events),
+      "text/csv;charset=utf-8",
+    );
+  };
+  const exportJson = () => {
+    if (!data.data) return;
+    downloadBlob(
+      `plughive-usage-${range}.json`,
+      usageToJson(data.data, events),
+      "application/json;charset=utf-8",
+    );
+  };
 
   return (
     <>
-      <PageHeader title={t("usage.title")} description={t("usage.description")} />
+      <ActivityTabs />
+      <PageHeader
+        title={t("usage.title")}
+        description={t("usage.description")}
+        actions={
+          data.data ? (
+            <div className="row-gap">
+              <Button size="sm" variant="secondary" icon="download" onClick={exportCsv}>
+                {t("usage.export.csv")}
+              </Button>
+              <Button size="sm" variant="ghost" icon="download" onClick={exportJson}>
+                {t("usage.export.json")}
+              </Button>
+            </div>
+          ) : null
+        }
+      />
       <div className="toolbar">
         <Segmented<Range>
           label={t("usage.range.label")}
@@ -337,7 +433,7 @@ export function UsagePage() {
                       <span className="small muted">{t("usage.provider.label")}</span>
                       <select
                         className="input input-sm"
-                        value={provider}
+                        value={activeProvider}
                         onChange={(e) => setProvider(e.target.value)}
                         aria-label={t("usage.provider.showOne")}
                       >
@@ -404,8 +500,129 @@ export function UsagePage() {
                   ) : null}
                 </Card>
               </div>
+              {byProfile.length > 0 ? (
+                <Card title={t("usage.profile.title")}>
+                  <BarList
+                    metric={metric}
+                    label={t("usage.profile.list")}
+                    rows={byProfile.map((p) => ({
+                      key: p.profile,
+                      label: (
+                        <Link to={`/exposure?profile=${encodeURIComponent(p.profile)}`}>
+                          {p.profile}
+                        </Link>
+                      ),
+                      calls: p.calls,
+                      cost: p.cost_usd ?? 0,
+                    }))}
+                  />
+                </Card>
+              ) : null}
             </>
           )}
+          {eventsRes.data?.supported !== false ? (
+            <Card
+              title={t("usage.log.title")}
+              actions={
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  icon="refresh"
+                  onClick={() => void eventsRes.reload()}
+                >
+                  {t("usage.log.refresh")}
+                </Button>
+              }
+            >
+              <div className="toolbar usage-log-filters">
+                <TextInput
+                  value={logTool}
+                  onChange={(e) => setLogTool(e.target.value)}
+                  placeholder={t("usage.log.toolPlaceholder")}
+                  aria-label={t("usage.log.toolLabel")}
+                />
+                <TextInput
+                  value={logProfile}
+                  onChange={(e) => setLogProfile(e.target.value)}
+                  placeholder={t("usage.log.profilePlaceholder")}
+                  aria-label={t("usage.log.profileLabel")}
+                />
+                <Segmented<"all" | "ok" | "error">
+                  label={t("usage.log.statusLabel")}
+                  value={logStatus}
+                  onChange={setLogStatus}
+                  options={[
+                    { value: "all", label: t("usage.log.statusAll") },
+                    { value: "ok", label: t("usage.log.statusOk") },
+                    { value: "error", label: t("usage.log.statusError") },
+                  ]}
+                />
+              </div>
+              {eventsRes.loading && !eventsRes.data ? (
+                <Loading lines={4} />
+              ) : eventsRes.error && !eventsRes.data ? (
+                <ErrorState error={eventsRes.error} onRetry={eventsRes.reload} />
+              ) : events.length === 0 ? (
+                <p className="small muted">{t("usage.log.empty")}</p>
+              ) : (
+                <div className="table-wrap">
+                  <table className="table">
+                    <caption className="visually-hidden">{t("usage.log.caption")}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{t("usage.log.colTime")}</th>
+                        <th scope="col">{t("usage.log.colTool")}</th>
+                        <th scope="col">{t("usage.log.colProfile")}</th>
+                        <th scope="col">{t("usage.log.colStatus")}</th>
+                        <th scope="col">{t("usage.log.colDuration")}</th>
+                        <th scope="col">{t("usage.log.colCost")}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {events.map((ev, idx) => {
+                        const when = ev.at ?? ev.created_at ?? ev.timestamp ?? "";
+                        const isErr = ev.status === "error" || ev.ok === false;
+                        return (
+                          <tr key={ev.id ?? `${when}:${ev.tool}:${idx}`}>
+                            <td className="nowrap" title={when ? formatTime(when) : undefined}>
+                              {when ? formatRelative(when) : "—"}
+                            </td>
+                            <td>
+                              <Link
+                                to={`/playground?tool=${encodeURIComponent(ev.tool)}`}
+                                className="mono"
+                              >
+                                {ev.tool}
+                              </Link>
+                              {ev.error ? (
+                                <div className="small row-error truncate">{ev.error}</div>
+                              ) : null}
+                            </td>
+                            <td className="small muted">{ev.profile ?? "default"}</td>
+                            <td>
+                              <Badge tone={isErr ? "danger" : "ok"} dot>
+                                {isErr ? t("usage.log.statusError") : t("usage.log.statusOk")}
+                              </Badge>
+                            </td>
+                            <td className="nowrap">
+                              {ev.duration_ms !== null && ev.duration_ms !== undefined
+                                ? formatDuration(ev.duration_ms)
+                                : "—"}
+                            </td>
+                            <td className="nowrap">
+                              {ev.cost_usd !== null && ev.cost_usd !== undefined
+                                ? formatUsd(ev.cost_usd, { estimate: true })
+                                : "—"}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Card>
+          ) : null}
           {health.length > 0 ? (
             <Card title={t("usage.health.title")}>
               <ul className="health-list">

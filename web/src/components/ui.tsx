@@ -16,7 +16,7 @@ import { t } from "../i18n";
 import { type HumanError, humanError } from "../lib/humanError";
 import { Link } from "../lib/router";
 import { Icon, type IconName } from "./Icon";
-import { useToast } from "./Toast";
+import { useOptionalToast } from "./Toast";
 
 // ---- Error boundary ------------------------------------------------------------
 
@@ -623,7 +623,7 @@ export function CopyButton({
   variant?: Variant;
   iconOnly?: boolean;
 }) {
-  const toast = useToast();
+  const toast = useOptionalToast();
   const [done, setDone] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
@@ -642,7 +642,7 @@ export function CopyButton({
           clearTimeout(timer.current);
           timer.current = setTimeout(() => setDone(false), 1600);
         } else
-          toast.show({
+          toast?.show({
             tone: "danger",
             text: t("common.ui.copy.unavailable"),
           });

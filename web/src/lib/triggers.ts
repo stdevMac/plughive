@@ -121,6 +121,38 @@ export function triggerBody(
   };
 }
 
+/** Populate a TriggerDraft from an existing trigger for editing. */
+export function draftFromTrigger(tr: TriggerInfo): TriggerDraft {
+  return {
+    name: tr.name,
+    kind: tr.kind,
+    workflow: tr.workflow,
+    schedule: tr.schedule ?? "0 9 * * *",
+    timezone: tr.timezone,
+    catchUp: tr.catch_up,
+    useBody: tr.use_body,
+    args: JSON.stringify(tr.args ?? {}, null, 2),
+    callback: tr.callback?.type ?? "none",
+    callbackUrl: tr.callback?.type === "webhook" ? tr.callback.url : "",
+    chatId: tr.callback?.type === "telegram" ? (tr.callback.chat_id ?? "") : "",
+  };
+}
+
+/** The request body for PATCH /api/triggers/:id, or field errors. */
+export function triggerPatchBody(
+  d: TriggerDraft,
+): { body: Record<string, unknown> } | { issues: Record<string, string> } {
+  const full = triggerBody(d);
+  if ("issues" in full) return full;
+  const { kind: _kind, workflow: _workflow, ...rest } = full.body;
+  return {
+    body: {
+      ...rest,
+      callback: rest.callback ?? null,
+    },
+  };
+}
+
 /** "Every day at 09:00 (local time)" for a preset, else the expression itself. */
 export function describeSchedule(tr: Pick<TriggerInfo, "schedule" | "timezone">): string {
   if (!tr.schedule) return "";

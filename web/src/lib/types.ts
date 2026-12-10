@@ -270,6 +270,31 @@ export interface Artifact {
   createdAt: string;
 }
 
+export interface UsageProfileRow {
+  profile: string;
+  calls: number;
+  errors: number;
+  cost_usd: number | null;
+}
+
+export interface UsageEventRow {
+  id?: string | number;
+  at?: string;
+  created_at?: string;
+  timestamp?: string;
+  tool: string;
+  provider?: string | null;
+  vendor?: string | null;
+  profile?: string | null;
+  status?: string;
+  ok?: boolean;
+  duration_ms?: number | null;
+  cost_usd?: number | null;
+  cached?: boolean;
+  fallback?: boolean;
+  error?: string | null;
+}
+
 export interface UsageSummary {
   total_calls: number | null;
   ok_calls: number | null;
@@ -281,6 +306,7 @@ export interface UsageSummary {
   by_tool: Array<{ tool: string; calls: number; cost_usd: number | null }>;
   by_vendor: Array<{ vendor: string; calls: number; cost_usd: number | null }>;
   by_capability?: Array<{ capability: string; calls: number; cost_usd: number | null }>;
+  by_profile?: UsageProfileRow[];
   rate_limits: Array<{
     vendor?: string;
     provider?: string;
@@ -293,6 +319,7 @@ export interface UsageSummary {
 export interface UsageResponse {
   since: string | null;
   summary: UsageSummary;
+  by_profile?: UsageProfileRow[];
   by_provider_day: Array<{
     day: string;
     provider: string;
@@ -300,6 +327,46 @@ export interface UsageResponse {
     errors: number;
     cost_usd: number | null;
   }>;
+}
+
+export interface ClientStatus {
+  id: string;
+  label: string;
+  installed: boolean;
+  connected: boolean;
+  path: string | null;
+  profile?: string | null;
+  needs_restart?: boolean;
+  deeplink?: string | null;
+}
+
+export interface ClientsResponse {
+  ok?: boolean;
+  available: boolean;
+  clients: ClientStatus[];
+}
+
+export interface ClientConnectResponse {
+  ok?: boolean;
+  client: string;
+  path: string;
+  backup?: string | null;
+  changed: boolean;
+  needs_restart: boolean;
+}
+
+export interface ClientDisconnectResponse {
+  ok?: boolean;
+  client: string;
+  path: string;
+  changed: boolean;
+}
+
+export interface SecretTestResponse {
+  ok?: boolean;
+  valid: boolean;
+  status: "ok" | "invalid" | "unverifiable" | "error";
+  message: string;
 }
 
 export type SecretStorage = "keychain" | "keyring" | "file-encrypted" | "file-plain" | "memory";

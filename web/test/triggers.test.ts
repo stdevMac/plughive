@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { EMPTY_TRIGGER, describeSchedule, lastRunState, triggerBody } from "../src/lib/triggers";
+import {
+  EMPTY_TRIGGER,
+  describeSchedule,
+  draftFromTrigger,
+  lastRunState,
+  triggerBody,
+  triggerPatchBody,
+} from "../src/lib/triggers";
 
 describe("triggerBody", () => {
   it("builds a cron trigger body", () => {
@@ -83,5 +90,39 @@ describe("wording", () => {
     expect(
       lastRunState({ last_run: { at: "", job_id: "j", status: "started", error: null } })?.tone,
     ).toBe("ok");
+  });
+
+  it("round-trips a trigger into an edit draft and PATCH payload", () => {
+    const draft = draftFromTrigger({
+      id: "tr_1",
+      name: "Daily brief",
+      kind: "cron",
+      workflow: "wf_brief",
+      args: { lang: "en" },
+      schedule: "0 9 * * *",
+      timezone: "UTC",
+      catch_up: true,
+      use_body: false,
+      enabled: true,
+      profile: null,
+      callback: { type: "webhook", url: "https://example.com/cb" },
+      webhook_url: null,
+      next_run_at: null,
+      last_run: null,
+      created_at: "",
+      updated_at: "",
+    });
+    const patched = triggerPatchBody({ ...draft, name: "Updated brief", callback: "none" });
+    expect("body" in patched).toBe(true);
+    if ("body" in patched) {
+      expect(patched.body).toEqual({
+        name: "Updated brief",
+        args: { lang: "en" },
+        schedule: "0 9 * * *",
+        timezone: "UTC",
+        catch_up: true,
+        callback: null,
+      });
+    }
   });
 });

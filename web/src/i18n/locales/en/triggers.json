@@ -10,6 +10,7 @@
     "emptyStrong": "New trigger",
     "emptyAfter": " to run a workflow every morning, or each time a form is sent.",
     "created": "{name} created.",
+    "updated": "{name} updated.",
     "deleted": "{name} deleted."
   },
   "row": {
@@ -23,6 +24,7 @@
     "webhookCallback": "a webhook",
     "webhookAddressFor": "Webhook address for {name}",
     "runNow": "Run now",
+    "edit": "Edit",
     "newSecret": "New secret",
     "delete": "Delete",
     "deleteFor": "Delete {name}",
@@ -35,9 +37,12 @@
   },
   "dialog": {
     "title": "New trigger",
+    "editTitle": "Edit trigger",
     "description": "Start a workflow on a schedule or from another service, as a background job.",
+    "editDescription": "Update this trigger without changing its webhook address or signing secret.",
     "cancel": "Cancel",
-    "create": "Create trigger"
+    "create": "Create trigger",
+    "save": "Save changes"
   },
   "form": {
     "startsWhen": "Starts when",

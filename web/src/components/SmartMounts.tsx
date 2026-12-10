@@ -3,11 +3,11 @@
 // Talks to /api/mounts/smart (src/core/mounts/smart.ts).
 import { useState } from "react";
 import { t } from "../i18n";
-import { api, errorMessage } from "../lib/api";
+import { ApiError, api, errorMessage } from "../lib/api";
 import { formatRelative } from "../lib/format";
 import { useResource } from "../lib/hooks";
 import { useToast } from "./Toast";
-import { Badge, Button, Card, FieldRow, Segmented, TextInput } from "./ui";
+import { Badge, Button, Card, ErrorState, FieldRow, Loading, Segmented, TextInput } from "./ui";
 
 type Mode = "off" | "suggest" | "auto";
 type Wake = "auto" | "ask";
@@ -72,8 +72,16 @@ interface Report {
   reclaimable_tokens: number;
 }
 
-/** A mounted tool name without its `<prefix>__`. */
-const short = (tool: string) => tool.slice(tool.indexOf("__") + 2);
+/** A mounted tool name without its `<prefix>__` (leaves names without `__` intact). */
+export function shortToolName(tool: string): string {
+  const i = tool.indexOf("__");
+  return i >= 0 ? tool.slice(i + 2) : tool;
+}
+
+/** Deduplicate the Smart Mounts keep list while preserving order. */
+export function addKeptMount(current: readonly string[], id: string): string[] {
+  return current.includes(id) ? [...current] : [...current, id];
+}
 
 function reason(s: Suggestion, m: Insight | undefined, nameOf: (id: string) => string): string {
   switch (s.kind) {
@@ -96,7 +104,7 @@ function reason(s: Suggestion, m: Insight | undefined, nameOf: (id: string) => s
       return t("mounts.smart.reason.unused_tools", {
         profile: s.profile ?? "",
         count: s.tools?.length ?? 0,
-        tools: (s.tools ?? []).map(short).join(", "),
+        tools: (s.tools ?? []).map(shortToolName).join(", "),
       });
     case "search_mode":
       return t("mounts.smart.reason.search_mode", { profile: s.profile ?? "" });
@@ -106,7 +114,7 @@ function reason(s: Suggestion, m: Insight | undefined, nameOf: (id: string) => s
       return t("mounts.smart.reason.missing_key", { secrets: (s.secrets ?? []).join(", ") });
     case "failing_tool":
       return t("mounts.smart.reason.failing_tool", {
-        tool: short(s.tools?.[0] ?? ""),
+        tool: shortToolName(s.tools?.[0] ?? ""),
         percent: Math.round((s.error_rate ?? 0) * 100),
         calls: s.calls ?? 0,
       });
@@ -141,7 +149,29 @@ export function SmartMountsCard({
   const [days, setDays] = useState<string | null>(null);
 
   const r = data.data;
-  if (!r) return null;
+  if (!r) {
+    if (
+      data.error instanceof ApiError &&
+      (data.error.status === 404 || data.error.status === 405)
+    ) {
+      return null;
+    }
+    if (data.loading) {
+      return (
+        <Card title={t("mounts.smart.title")}>
+          <Loading lines={3} />
+        </Card>
+      );
+    }
+    if (data.error) {
+      return (
+        <Card title={t("mounts.smart.title")}>
+          <ErrorState error={data.error} onRetry={data.reload} />
+        </Card>
+      );
+    }
+    return null;
+  }
   const byId = new Map(r.mounts.map((m) => [m.id, m]));
   const nameOf = (id: string) => byId.get(id)?.name ?? id;
   const parked = r.mounts.filter((m) => m.parked && !m.enabled);
@@ -301,12 +331,12 @@ export function SmartMountsCard({
                           : ""}
                       </p>
                     </div>
-                    {s.kind !== "search_mode" ? (
+                    {(isPark || isProfile) && s.kind !== "search_mode" ? (
                       <Button
                         size="sm"
                         variant="secondary"
                         disabled={busy !== null}
-                        onClick={() => void save({ keep: [...r.settings.keep, s.id] })}
+                        onClick={() => void save({ keep: addKeptMount(r.settings.keep, s.id) })}
                       >
                         {t("mounts.smart.keep")}
                       </Button>

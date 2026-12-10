@@ -8,7 +8,7 @@
 // Languages come from web/src/i18n/locales/<code>/ (each shown in its own
 // name), so adding a translation adds it here with no code change. Picks go
 // through chooseLocale(), which also shares the choice with the daemon.
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { availableLocales, t } from "../i18n";
 import { useLocale } from "../i18n/react";
 import { chooseLocale } from "../i18n/sync";
@@ -30,24 +30,55 @@ export function LanguagePicker({
   const locale = useLocale();
   const locales = availableLocales();
   const id = useId();
+  const radioRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   if (variant === "choices" && locales.length <= MAX_BUTTONS) {
+    const activeIdx = Math.max(
+      0,
+      locales.findIndex((l) => l.code === locale),
+    );
+    const selectAt = (nextIdx: number) => {
+      const bounded = ((nextIdx % locales.length) + locales.length) % locales.length;
+      const target = locales[bounded];
+      if (!target) return;
+      chooseLocale(target.code);
+      radioRefs.current[bounded]?.focus();
+    };
     return (
       <div
         className={["lang-choices", className].filter(Boolean).join(" ")}
         role="radiogroup"
         aria-label={t("language.label")}
       >
-        {locales.map((l) => (
+        {locales.map((l, i) => (
           <button
             key={l.code}
+            ref={(el) => {
+              radioRefs.current[i] = el;
+            }}
             // biome-ignore lint/a11y/useSemanticElements: language buttons in an ARIA radiogroup
             type="button"
             role="radio"
             aria-checked={l.code === locale}
+            tabIndex={i === activeIdx ? 0 : -1}
             lang={l.code}
             className="lang-choice"
             onClick={() => chooseLocale(l.code)}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+                e.preventDefault();
+                selectAt(i + 1);
+              } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+                e.preventDefault();
+                selectAt(i - 1);
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                selectAt(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                selectAt(locales.length - 1);
+              }
+            }}
           >
             {l.code === locale ? <Icon name="check" size={14} /> : null}
             {l.name}

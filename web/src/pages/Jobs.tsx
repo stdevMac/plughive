@@ -4,6 +4,7 @@ import { useCancelJob } from "../components/CancelJob";
 import { Drawer } from "../components/Dialog";
 import { JobProgress } from "../components/JobProgress";
 import { JsonView, ResultView } from "../components/ResultView";
+import { ActivityTabs } from "../components/SectionTabs";
 import { useToast } from "../components/Toast";
 import {
   Badge,
@@ -19,8 +20,8 @@ import {
   Segmented,
 } from "../components/ui";
 import { t } from "../i18n";
-import { api, errorMessage } from "../lib/api";
-import { useEvent, useStreamState } from "../lib/events";
+import { ApiError, api, errorMessage } from "../lib/api";
+import { useEvent, useEventReconnect, useStreamState } from "../lib/events";
 import { formatDuration, formatRelative, formatTime } from "../lib/format";
 import { useDocumentTitle, useNow, useResource } from "../lib/hooks";
 import { oneLine } from "../lib/humanError";
@@ -204,27 +205,68 @@ function JobDetails({
   );
 }
 
+function matchesFilter(filter: Filter, status: JobView["status"]): boolean {
+  if (filter === "all") return true;
+  if (filter === "active") return !isTerminal(status);
+  if (filter === "failed") return status === "failed" || status === "expired";
+  return status === filter;
+}
+
 export function JobsPage() {
   useDocumentTitle(t("jobs.title"));
   const { query, setQuery } = useRouter();
   const stream = useStreamState();
   const filter = (query.get("status") as Filter | null) ?? "all";
-  const serverStatus = filter === "all" || filter === "active" ? undefined : filter;
+  const serverStatus = filter === "all" ? undefined : filter;
   const [extra, setExtra] = useState<JobView[]>([]);
   const [more, setMore] = useState(false);
   const data = useResource(
-    (signal) => api.get<JobsResponse>("/api/jobs", { status: serverStatus, limit: PAGE }, signal),
+    async (signal) => {
+      try {
+        return await api.get<JobsResponse>(
+          "/api/jobs",
+          { status: serverStatus, limit: PAGE },
+          signal,
+        );
+      } catch (e) {
+        // Fallback for older daemons that do not yet accept status=active.
+        if (serverStatus === "active" && e instanceof ApiError && e.status === 400) {
+          return api.get<JobsResponse>("/api/jobs", { limit: PAGE }, signal);
+        }
+        throw e;
+      }
+    },
     [serverStatus],
   );
   const [jobs, setJobs] = useState<JobView[]>([]);
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const seenStatuses = useMemo(() => new Map<string, JobView["status"]>(), []);
   const openId = query.get("job");
 
   useEffect(() => {
-    setJobs(data.data?.jobs ?? []);
+    const list = data.data?.jobs ?? [];
+    setJobs(list);
     setExtra([]);
-  }, [data.data]);
+    setCounts(data.data?.counts ?? {});
+    seenStatuses.clear();
+    for (const j of list) seenStatuses.set(j.job_id, j.status);
+  }, [data.data, seenStatuses]);
 
-  const upsert = (j: JobView) =>
+  useEventReconnect(() => {
+    void data.reload();
+  });
+
+  const upsert = (j: JobView) => {
+    const prevStatus = seenStatuses.get(j.job_id);
+    if (prevStatus !== j.status) {
+      seenStatuses.set(j.job_id, j.status);
+      setCounts((cur) => {
+        const next = { ...cur };
+        if (prevStatus) next[prevStatus] = Math.max(0, (next[prevStatus] ?? 0) - 1);
+        next[j.status] = (next[j.status] ?? 0) + 1;
+        return next;
+      });
+    }
     setJobs((list) => {
       const i = list.findIndex((x) => x.job_id === j.job_id);
       if (i >= 0) {
@@ -232,9 +274,17 @@ export function JobsPage() {
         n[i] = { ...n[i], ...j } as JobView;
         return n;
       }
-      if (serverStatus && j.status !== serverStatus) return list;
+      if (!matchesFilter(filter, j.status)) return list;
       return [j, ...list];
     });
+    setExtra((list) => {
+      const i = list.findIndex((x) => x.job_id === j.job_id);
+      if (i < 0) return list;
+      const n = [...list];
+      n[i] = { ...n[i], ...j } as JobView;
+      return n;
+    });
+  };
   useEvent("job", upsert);
   const toast = useToast();
   const { ask, busy, dialog } = useCancelJob(upsert);
@@ -247,6 +297,8 @@ export function JobsPage() {
         limit: PAGE,
         offset: jobs.length + extra.length,
       });
+      for (const j of r.jobs) seenStatuses.set(j.job_id, j.status);
+      setCounts(r.counts);
       setExtra((e) => [...e, ...r.jobs.filter((j) => !jobs.some((x) => x.job_id === j.job_id))]);
     } catch (e) {
       toast.error(t("jobs.loadMoreFailed", { error: errorMessage(e) }));
@@ -256,13 +308,18 @@ export function JobsPage() {
   };
 
   const all = useMemo(() => [...jobs, ...extra], [jobs, extra]);
-  const shown = filter === "active" ? all.filter((j) => !isTerminal(j.status)) : all;
-  const counts = data.data?.counts ?? {};
+  const shown = useMemo(() => all.filter((j) => matchesFilter(filter, j.status)), [all, filter]);
   const activeCount = Object.entries(counts).reduce((n, [s, c]) => (isTerminal(s) ? n : n + c), 0);
   const total = Object.values(counts).reduce((a, b) => a + b, 0);
   const failedCount = (counts.failed ?? 0) + (counts.expired ?? 0);
   const totalForFilter =
-    filter === "all" ? total : filter === "active" ? activeCount : (counts[filter] ?? 0);
+    filter === "all"
+      ? total
+      : filter === "active"
+        ? activeCount
+        : filter === "failed"
+          ? failedCount
+          : (counts[filter] ?? 0);
   const now = useNow(
     shown.some((j) => !isTerminal(j.status)),
     5000,
@@ -270,6 +327,7 @@ export function JobsPage() {
 
   return (
     <>
+      <ActivityTabs />
       <PageHeader
         title={t("jobs.title")}
         description={t("jobs.header.description")}
@@ -397,7 +455,7 @@ export function JobsPage() {
               })}
             </tbody>
           </table>
-          {filter !== "active" && all.length < totalForFilter ? (
+          {shown.length < totalForFilter ? (
             <div className="table-foot">
               <Button variant="secondary" onClick={loadMore} busy={more}>
                 {t("jobs.showMore")}

@@ -1,8 +1,10 @@
-// The MCP clients the daemon has heard from (GET /api/info `agents`). While
-// `watch` is on and nobody has connected yet, /api/info is re-read every few
-// seconds so "Connected agents: 0" turns into a name without a reload.
-import { useEffect } from "react";
+// The MCP clients the daemon has heard from (GET /api/info `agents` + live SSE
+// `event: agent`). Subscribes to `agent` SSE events so connecting a 1st, 2nd, or
+// 3rd client updates instantaneously, with a slow /api/info fallback poll while
+// waiting for the first agent on older daemons.
+import { useEffect, useState } from "react";
 import { useApp } from "./app-context";
+import { useEvent, useEventReconnect } from "./events";
 import { agentNames } from "./onboarding";
 
 export function useAgents(
@@ -10,8 +12,22 @@ export function useAgents(
   opts: { profile?: string; everyMs?: number } = {},
 ): string[] {
   const { info, reloadInfo } = useApp();
+  const [live, setLive] = useState<{ forInfo: typeof info; names: string[] } | null>(null);
   const all = info?.agents ?? [];
-  const names = agentNames(opts.profile ? all.filter((a) => a.profile === opts.profile) : all);
+  const fromInfo = agentNames(opts.profile ? all.filter((a) => a.profile === opts.profile) : all);
+
+  useEvent("agent", (ev) => {
+    if (!opts.profile) {
+      setLive({ forInfo: info, names: [...new Set(ev.names)] });
+    }
+    reloadInfo();
+  });
+
+  useEventReconnect(() => {
+    if (watch) reloadInfo();
+  });
+
+  const names = !opts.profile && live && live.forInfo === info ? live.names : fromInfo;
   const waiting = watch && names.length === 0;
   const every = opts.everyMs ?? 3000;
   useEffect(() => {

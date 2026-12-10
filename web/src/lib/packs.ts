@@ -95,6 +95,16 @@ export function packStateLabel(p: Pick<PackStatus, "enabled" | "state">): {
 
 export const isBundled = (p: Pick<PackStatus, "source">) => p.source === "builtin";
 
+/** Off-by-default high-complexity / niche power packs tiered under "Labs / Advanced". */
+export const LABS_PACK_IDS: ReadonlySet<string> = new Set([
+  "x402",
+  "machines",
+  "cli-bridge",
+  "sandbox",
+]);
+
+export const isLabsPack = (p: Pick<PackStatus, "id">): boolean => LABS_PACK_IDS.has(p.id);
+
 export type ConsentSecret = PackConsent["secrets"][number];
 
 /** Initial secret checkboxes in the consent dialog: never pre-select non-grantable secrets. */

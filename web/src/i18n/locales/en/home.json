@@ -111,6 +111,32 @@
     "artifactLabel": "{kind} from {source}, {when}",
     "aTool": "a tool"
   },
+  "quickWins": {
+    "title": "Ready with zero keys",
+    "subtitle": "Try these right away without signing up for an API key.",
+    "deepwikiBody": "Search and read any public GitHub repo's architecture and docs.",
+    "localTitle": "Local tools on this computer",
+    "localBody": "Detected and ready: {tools}."
+  },
+  "prompts": {
+    "heading": "Try this in your agent",
+    "copy": "Copy prompt",
+    "badgeGoal": "Your goal",
+    "badgeZeroKey": "Zero key",
+    "badgeReady": "Ready",
+    "badgeLocal": "Local",
+    "goalPrompt": "Use PlugHive to help me {goal}. Check setup_plan first if anything else is needed.",
+    "deepwikiTitle": "Explore a GitHub repo",
+    "deepwikiPrompt": "Use DeepWiki via PlugHive to explain the architecture of modelcontextprotocol/typescript-sdk.",
+    "researchTitle": "Research a topic on the web",
+    "researchPrompt": "Search the web using PlugHive for the latest Model Context Protocol updates and summarize the top 3 changes.",
+    "mediaTitle": "Generate a quick image",
+    "mediaPrompt": "Use PlugHive to generate a minimalist isometric illustration of a glowing beehive gateway.",
+    "localTitle": "Use local tools",
+    "localPrompt": "Show me what local tools ({tools}) are available through PlugHive and run a quick check.",
+    "statusTitle": "Check PlugHive status",
+    "statusPrompt": "Call gateway_status on PlugHive and list the tools I can use right now."
+  },
   "plan": {
     "listLabel": "Goals",
     "fewer": "Fewer goals",

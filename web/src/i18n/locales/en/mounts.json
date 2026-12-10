@@ -38,7 +38,8 @@
     "connectAria": "Connect {name}",
     "signOut": "Sign out",
     "signOutAria": "Sign out of {name}",
-    "badLink": "The sign-in link the daemon returned is not an http(s) address."
+    "badLink": "The sign-in link the daemon returned is not an http(s) address.",
+    "openPageFallback": "Open sign-in page"
   },
   "notMountable": {
     "setKey": "Set its key first to turn it on.",
@@ -97,6 +98,13 @@
     "reach": {
       "label": "How to reach it",
       "http": "Remote server (HTTP)"
+    },
+    "auth": {
+      "label": "Authentication",
+      "none": "None",
+      "oauth": "OAuth",
+      "header": "Header / API key",
+      "oauthHint": "Uses MCP OAuth sign-in. After adding, click Connect on the server row to sign in."
     },
     "fields": {
       "name": "Name",

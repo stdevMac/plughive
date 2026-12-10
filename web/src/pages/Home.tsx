@@ -7,12 +7,23 @@ import { LanguagePicker } from "../components/LanguagePicker";
 import { MediaView } from "../components/ResultView";
 import { SecretEditor } from "../components/SecretEditor";
 import { Sparkline } from "../components/Sparkline";
-import { Badge, Button, Card, CopyField, ErrorState, Loading, PageHeader } from "../components/ui";
-import { t } from "../i18n";
+import { useToast } from "../components/Toast";
+import {
+  Badge,
+  Button,
+  Card,
+  CopyButton,
+  CopyField,
+  ErrorState,
+  Loading,
+  PageHeader,
+  Switch,
+} from "../components/ui";
+import { shouldShowLanguageWelcome, t } from "../i18n";
 import { useAgents } from "../lib/agents";
-import { api } from "../lib/api";
+import { api, errorMessage } from "../lib/api";
 import { endpointFor, useApp } from "../lib/app-context";
-import { useEvent } from "../lib/events";
+import { useEvent, useEventReconnect } from "../lib/events";
 import { artifactSource, displayName, formatRelative, formatUsd } from "../lib/format";
 import { useDocumentTitle, useResource } from "../lib/hooks";
 import {
@@ -20,13 +31,18 @@ import {
   STEPS,
   type StepId,
   agentSummary,
+  configuredPackIds,
   doneCount,
   firstOpen,
   goalFlag,
   goalSummary,
+  hasAnyConfiguredProvider,
   keySummary,
   keysSkippedFlag,
   makesImages,
+  providersForGoal,
+  signedInMountNames,
+  starterPrompts,
   suggestTool,
   toggleOpen,
   triedFlag,
@@ -37,8 +53,11 @@ import type {
   Capability,
   GoalInfo,
   JobView,
+  MountInfo,
   PackStatus,
   SecretRow,
+  SetupPlan,
+  SoftwareView,
   UsageResponse,
 } from "../lib/types";
 import { daySeries, sinceFor } from "../lib/usage";
@@ -104,18 +123,91 @@ function writeOnboarded(v: boolean) {
 interface HomeData {
   packs: PackStatus[];
   secrets: SecretRow[];
+  mounts: MountInfo[];
+  software: SoftwareView[];
   backend: string;
 }
 
-function providerReady(id: string, data: HomeData): boolean {
-  const pack = data.packs.find((p) => p.id === id);
-  const rows = data.secrets.filter((s) => s.pack === id && s.required);
+function ZeroKeyQuickWins({
+  mounts,
+  software,
+  onChanged,
+}: {
+  mounts: MountInfo[];
+  software: SoftwareView[];
+  onChanged: () => void;
+}) {
+  const toast = useToast();
+  const [busy, setBusy] = useState(false);
+  const deepwiki = mounts.find(
+    (m) => m.mountId === "deepwiki" || m.id.endsWith(":deepwiki") || m.id === "deepwiki",
+  );
+  const installedLocal = software.filter((s) => s.installed);
+
+  if (!deepwiki && installedLocal.length === 0) return null;
+
+  const toggleDeepwiki = async (on: boolean) => {
+    if (!deepwiki) return;
+    setBusy(true);
+    try {
+      await api.post(`/api/mounts/${deepwiki.id}/${on ? "enable" : "disable"}`, {});
+      toast.ok(
+        on
+          ? t("mounts.toggled.on", { name: deepwiki.name })
+          : t("mounts.toggled.off", { name: deepwiki.name }),
+      );
+      onChanged();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    !!pack &&
-    pack.enabled &&
-    pack.state === "loaded" &&
-    rows.length > 0 &&
-    rows.every((s) => s.present)
+    <div className="quickwins">
+      <p className="small muted">
+        <strong>{t("home.quickWins.title")}</strong> — {t("home.quickWins.subtitle")}
+      </p>
+      <ul className="quickwin-list">
+        {deepwiki ? (
+          <li className="quickwin-row">
+            <div>
+              <span className="provider-name">{deepwiki.name}</span>
+              <p className="small muted">{t("home.quickWins.deepwikiBody")}</p>
+            </div>
+            <Switch
+              checked={deepwiki.enabled}
+              disabled={busy}
+              onChange={(on) => void toggleDeepwiki(on)}
+              label={
+                deepwiki.enabled
+                  ? t("mounts.toggle.off", { name: deepwiki.name })
+                  : t("mounts.toggle.on", { name: deepwiki.name })
+              }
+            />
+          </li>
+        ) : null}
+        {installedLocal.length > 0 ? (
+          <li className="quickwin-row">
+            <div>
+              <span className="provider-name">{t("home.quickWins.localTitle")}</span>
+              <p className="small muted">
+                {t("home.quickWins.localBody", {
+                  tools: installedLocal
+                    .slice(0, 5)
+                    .map((s) => s.name)
+                    .join(", "),
+                })}
+              </p>
+            </div>
+            <Badge tone="ok" dot>
+              {t("home.provider.noKeyNeeded")}
+            </Badge>
+          </li>
+        ) : null}
+      </ul>
+    </div>
   );
 }
 
@@ -272,9 +364,15 @@ function Checklist({
   const { catalogChanged, openConnect } = useApp();
   const agents = useAgents(true);
   const byPack = useMemo(() => new Map(data.packs.map((p) => [p.id, p])), [data.packs]);
-  const readyIds = providers()
-    .filter((p) => p.id !== "local" && providerReady(p.id, data))
-    .map((p) => p.id);
+  const readyIds = useMemo(
+    () => configuredPackIds(data.packs, data.secrets),
+    [data.packs, data.secrets],
+  );
+  const signedInNames = useMemo(() => signedInMountNames(data.mounts), [data.mounts]);
+  const readyLabels = useMemo(
+    () => [...readyIds.map(displayName), ...signedInNames],
+    [readyIds, signedInNames],
+  );
   const [skipped, setSkipped] = useState(keysSkippedFlag.read);
   const [goal, setGoal] = useState(goalFlag.read);
   const goals = useResource(
@@ -284,18 +382,39 @@ function Checklist({
   );
   const goalId = goal && goal !== "skipped" ? goal.id : null;
   const goalInfo = goalId ? (goals.data?.find((g) => g.id === goalId) ?? null) : null;
-  // Files or usage from earlier runs count as "tried" too (an agent may have run a tool).
-  const activity = useResource(
+  const goalPlan = useResource(
     (signal) =>
+      goalId
+        ? api
+            .get<{ plan: SetupPlan }>("/api/advisor/plan", { goal: goalId }, signal)
+            .then((r) => r.plan)
+            .catch(() => null)
+        : Promise.resolve(null),
+    [goalId],
+  );
+  const stepProviders = useMemo(
+    () => providersForGoal(goalPlan.data, providers()),
+    [goalPlan.data],
+  );
+  // Files or usage from earlier runs count as "tried" too (an agent may have run a tool).
+  const activity = useResource(async (signal) => {
+    const [artifacts, usage] = await Promise.all([
       api
         .get<{ artifacts: Artifact[]; total: number }>("/api/artifacts", { limit: 1 }, signal)
-        .then((r) => r.total > 0),
-    [],
-  );
+        .then((r) => r.total > 0)
+        .catch(() => false),
+      api
+        .get<UsageResponse>("/api/usage", { limit: 1 }, signal)
+        .then((r) => (r.summary?.total_calls ?? 0) > 0)
+        .catch(() => false),
+    ]);
+    return artifacts || usage;
+  }, []);
+  const hasAnyProvider = hasAnyConfiguredProvider(data.secrets, data.mounts);
   const progress: Progress = {
     connect: agents.length > 0,
     goal: goal !== null,
-    key: readyIds.length > 0 || skipped,
+    key: hasAnyProvider || skipped,
     try: triedFlag.read() || activity.data === true,
   };
   // Coming back to Home keeps the item you were on open, instead of jumping back to step 1.
@@ -319,6 +438,17 @@ function Checklist({
   const later = (s: StepId) => setOpen(firstOpen({ ...progress, [s]: true }, s));
   const tool = suggestTool(data.packs, readyIds);
   const allDone = doneCount(progress) === STEPS.length;
+  const prompts = useMemo(
+    () =>
+      starterPrompts({
+        goalId,
+        goalTitle: goalInfo?.title ?? null,
+        readyPackIds: readyIds,
+        mounts: data.mounts,
+        software: data.software,
+      }),
+    [goalId, goalInfo?.title, readyIds, data.mounts, data.software],
+  );
 
   return (
     <div className="checklist-wrap">
@@ -365,7 +495,15 @@ function Checklist({
               setGoal({ id: g.id });
             }}
           />
-          {goalId ? <GoalPlan goal={goalId} /> : null}
+          {goalId ? (
+            <GoalPlan
+              goal={goalId}
+              onChanged={() => {
+                reload();
+                void goalPlan.reload();
+              }}
+            />
+          ) : null}
           <div className="step-actions">
             {goalId ? (
               <>
@@ -395,14 +533,22 @@ function Checklist({
           step="key"
           n={3}
           title={t("home.checklist.key.title")}
-          summary={keySummary(skipped && readyIds.length === 0, readyIds.map(displayName))}
+          summary={keySummary(skipped && !hasAnyProvider, readyLabels)}
           done={progress.key}
           open={open === "key"}
           onToggle={() => toggle("key")}
         >
           <p className="muted">{t("home.checklist.key.body")}</p>
+          <ZeroKeyQuickWins
+            mounts={data.mounts}
+            software={data.software}
+            onChanged={() => {
+              reload();
+              catalogChanged();
+            }}
+          />
           <ul className="provider-list">
-            {providers().map((p) => (
+            {stepProviders.map((p) => (
               <ProviderRow
                 key={p.id}
                 id={p.id}
@@ -419,7 +565,7 @@ function Checklist({
               />
             ))}
           </ul>
-          {readyIds.length === 0 ? (
+          {!hasAnyProvider ? (
             <div className="step-actions">
               <Button
                 variant="ghost"
@@ -463,6 +609,29 @@ function Checklist({
               </Link>
             ) : null}
           </div>
+          {prompts.length > 0 ? (
+            <div className="starter-prompts">
+              <h3 className="h-sub">{t("home.prompts.heading")}</h3>
+              <ul className="starter-prompt-grid">
+                {prompts.map((sp) => (
+                  <li key={sp.id} className="starter-prompt-card">
+                    <div className="starter-prompt-head">
+                      <span className="starter-prompt-title">{sp.title}</span>
+                      <Badge>{sp.badge}</Badge>
+                    </div>
+                    <p className="small muted starter-prompt-text">“{sp.prompt}”</p>
+                    <CopyButton
+                      text={sp.prompt}
+                      label={t("home.prompts.copy")}
+                      what={sp.title}
+                      size="sm"
+                      variant="secondary"
+                    />
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
         </CheckItem>
       </ol>
       {allDone ? (
@@ -523,7 +692,7 @@ function AttentionList({ data, caps }: { data: HomeData; caps: Capability[] | un
         action: t("home.attention.rateLimitedAction"),
       });
     }
-  const anyKey = providers().some((p) => p.id !== "local" && providerReady(p.id, data));
+  const anyKey = hasAnyConfiguredProvider(data.secrets, data.mounts);
   if (!anyKey)
     items.push({
       id: "nokey",
@@ -584,6 +753,13 @@ function Overview({ data }: { data: HomeData }) {
       next[i] = j;
       return next;
     });
+  });
+
+  useEventReconnect(() => {
+    void jobs.reload();
+    void artifacts.reload();
+    void usage.reload();
+    void caps.reload();
   });
 
   const running = (jobs.data ?? []).filter((j) => ACTIVE.includes(j.status));
@@ -738,21 +914,37 @@ export function HomePage() {
   const { catalogVersion, info, openConnect } = useApp();
   const data = useResource(
     async (signal) => {
-      const [packs, secrets] = await Promise.all([
+      const [packs, secrets, mounts, software] = await Promise.all([
         api.get<{ packs: PackStatus[] }>("/api/packs", undefined, signal),
         api.get<{ backend: string; secrets: SecretRow[] }>("/api/secrets", undefined, signal),
+        api
+          .get<{ mounts: MountInfo[] }>("/api/mounts", undefined, signal)
+          .then((r) => r.mounts)
+          .catch(() => [] as MountInfo[]),
+        api
+          .get<{ items: SoftwareView[] }>("/api/software", undefined, signal)
+          .then((r) => r.items)
+          .catch(() => [] as SoftwareView[]),
       ]);
-      return { packs: packs.packs, secrets: secrets.secrets, backend: secrets.backend };
+      return {
+        packs: packs.packs,
+        secrets: secrets.secrets,
+        mounts,
+        software,
+        backend: secrets.backend,
+      };
     },
     [catalogVersion],
   );
+  useEventReconnect(() => {
+    void data.reload();
+  });
   const [onboarded, setOnboarded] = useState(readOnboarded);
   const [forceSetup, setForceSetup] = useState(false);
 
-  const anyKey = (data.data?.secrets ?? []).some(
-    (s) => s.present && providers().some((p) => p.id === s.pack),
-  );
+  const anyKey = hasAnyConfiguredProvider(data.data?.secrets, data.data?.mounts);
   const anyAgent = (info?.agents?.length ?? 0) > 0;
+  const showLangWelcome = shouldShowLanguageWelcome();
   // Once the checklist is showing, keep it until the user leaves it: ticking
   // an item must not swap the page out from under them.
   const [inSetup, setInSetup] = useState(setupStarted.read);
@@ -816,7 +1008,7 @@ export function HomePage() {
       ) : data.data ? (
         firstRun ? (
           <>
-            <LanguageWelcome />
+            {showLangWelcome ? <LanguageWelcome /> : null}
             <Checklist data={data.data} reload={data.reload} onDone={leave} />
           </>
         ) : (

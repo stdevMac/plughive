@@ -20,6 +20,32 @@
     "twoAgents": "{first} y {second} están conectados.",
     "manyAgents": "{first}, {second} y {more} más están conectados."
   },
+  "manualSetup": "Configuración manual",
+  "oneClick": {
+    "listLabel": "Clientes de IA detectados",
+    "connect": "Conectar",
+    "disconnect": "Desconectar",
+    "statusConnected": "Conectado",
+    "statusDetected": "Detectado",
+    "restartHint": "Reinicia o recarga {label} para cargar PlugHive.",
+    "connected": "{label} conectado.",
+    "connectedRestart": "{label} conectado. Reinícialo para cargar PlugHive.",
+    "disconnected": "{label} desconectado.",
+    "showOther": "Mostrar {count} clientes más",
+    "hideOther": "Mostrar solo clientes detectados",
+    "keyEnvHint": "Este daemon requiere una clave de acceso. Asegúrate de que {envVar} esté definida en el entorno de tu cliente."
+  },
+  "deeplink": {
+    "install": "Instalar en 1 clic",
+    "openIn": "Instalar en {label}"
+  },
+  "troubleshoot": {
+    "summary": "¿Aún no se conecta? Comprobaciones rápidas",
+    "restart": "Cierra y vuelve a abrir por completo (o recarga los servidores MCP en) tu cliente después de conectar.",
+    "endpoint": "Confirma que tu cliente está configurado con el endpoint Streamable HTTP mostrado arriba.",
+    "endpointWithUrl": "Confirma que tu cliente apunta a {url} usando Streamable HTTP.",
+    "accessKey": "Verifica que la cabecera Authorization: Bearer coincide con la clave de acceso de tu daemon."
+  },
   "snippets": {
     "claudeCode": {
       "where": "Ejecuta en una terminal"

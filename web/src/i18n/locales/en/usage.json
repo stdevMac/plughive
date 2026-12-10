@@ -68,6 +68,34 @@
     "list": "Usage by tool",
     "more": "Showing the {shown} most used of {total} tools."
   },
+  "profile": {
+    "title": "By profile",
+    "list": "Usage by profile"
+  },
+  "export": {
+    "csv": "Export CSV",
+    "json": "Export JSON"
+  },
+  "log": {
+    "title": "Recent call log",
+    "refresh": "Refresh",
+    "caption": "Recent tool calls",
+    "empty": "No matching tool calls recorded.",
+    "toolLabel": "Filter by tool",
+    "toolPlaceholder": "Filter by tool…",
+    "profileLabel": "Filter by profile",
+    "profilePlaceholder": "Filter by profile…",
+    "statusLabel": "Call status",
+    "statusAll": "All",
+    "statusOk": "Succeeded",
+    "statusError": "Failed",
+    "colTime": "When",
+    "colTool": "Tool",
+    "colProfile": "Profile",
+    "colStatus": "Status",
+    "colDuration": "Duration",
+    "colCost": "Est. cost"
+  },
   "health": {
     "title": "Busy services",
     "rateLimited": "Rate limited, retry {when}",

@@ -23,7 +23,7 @@ import {
   statusLabel,
   statusTone,
 } from "../lib/approvals";
-import { useEvent } from "../lib/events";
+import { useEvent, useEventReconnect } from "../lib/events";
 import { formatRelative, formatTime, formatUsd } from "../lib/format";
 import { useDocumentTitle, useNow, useResource } from "../lib/hooks";
 import { Link, useRouter } from "../lib/router";
@@ -191,6 +191,9 @@ export function ApprovalsPage() {
 
   // Any change (a new request, a decision elsewhere, an expiry) reloads the list.
   useEvent("approval", () => {
+    void data.reload();
+  });
+  useEventReconnect(() => {
     void data.reload();
   });
 

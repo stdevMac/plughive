@@ -1,5 +1,5 @@
 // Triggers: run a workflow on a schedule or when a signed webhook arrives.
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useState } from "react";
 import { Dialog } from "../components/Dialog";
 import { useToast } from "../components/Toast";
 import {
@@ -28,9 +28,11 @@ import {
   type TriggerInfo,
   type WorkflowInfo,
   describeSchedule,
+  draftFromTrigger,
   lastRunState,
   schedulePresets,
   triggerBody,
+  triggerPatchBody,
   workflowLabel,
 } from "../lib/triggers";
 
@@ -43,12 +45,14 @@ interface Secret {
 function TriggerRow({
   trig,
   onChanged,
+  onEdit,
   onRunNow,
   onRotate,
   onRemove,
 }: {
   trig: TriggerInfo;
   onChanged: (t: TriggerInfo) => void;
+  onEdit: () => void;
   onRunNow: () => void;
   onRotate: () => void;
   onRemove: () => void;
@@ -144,6 +148,9 @@ function TriggerRow({
           <Button size="sm" variant="secondary" icon="play" disabled={busy} onClick={onRunNow}>
             {t("triggers.row.runNow")}
           </Button>
+          <Button size="sm" variant="ghost" icon="edit" disabled={busy} onClick={onEdit}>
+            {t("triggers.row.edit")}
+          </Button>
           {trig.kind === "webhook" || trig.callback?.type === "webhook" ? (
             <Button size="sm" variant="ghost" icon="key" onClick={onRotate} disabled={busy}>
               {t("triggers.row.newSecret")}
@@ -174,16 +181,18 @@ function TriggerRow({
   );
 }
 
-function AddTriggerDialog({
+function TriggerFormDialog({
   open,
+  editing,
   workflows,
   onClose,
-  onAdded,
+  onSaved,
 }: {
   open: boolean;
+  editing: TriggerInfo | null;
   workflows: WorkflowInfo[];
   onClose: () => void;
-  onAdded: (t: TriggerInfo, secret: string) => void;
+  onSaved: (t: TriggerInfo, secret?: string) => void;
 }) {
   const [d, setD] = useState<TriggerDraft>(EMPTY_TRIGGER);
   const [busy, setBusy] = useState(false);
@@ -192,9 +201,16 @@ function AddTriggerDialog({
   const set = <K extends keyof TriggerDraft>(k: K, v: TriggerDraft[K]) =>
     setD((x) => ({ ...x, [k]: v }));
 
+  useEffect(() => {
+    if (!open) return;
+    setD(editing ? draftFromTrigger(editing) : EMPTY_TRIGGER);
+    setError(null);
+    setIssues({});
+  }, [open, editing]);
+
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    const r = triggerBody(d);
+    const r = editing ? triggerPatchBody(d) : triggerBody(d);
     if ("issues" in r) {
       setIssues(r.issues);
       return;
@@ -203,9 +219,20 @@ function AddTriggerDialog({
     setBusy(true);
     setError(null);
     try {
-      const res = await api.post<{ trigger: TriggerInfo; secret: string }>("/api/triggers", r.body);
-      setD(EMPTY_TRIGGER);
-      onAdded(res.trigger, res.secret);
+      if (editing) {
+        const res = await api.request<{ trigger: TriggerInfo }>(`/api/triggers/${editing.id}`, {
+          method: "PATCH",
+          body: r.body,
+        });
+        onSaved(res.trigger);
+      } else {
+        const res = await api.post<{ trigger: TriggerInfo; secret: string }>(
+          "/api/triggers",
+          r.body,
+        );
+        setD(EMPTY_TRIGGER);
+        onSaved(res.trigger, res.secret);
+      }
     } catch (err) {
       setError(
         err instanceof ApiError && err.code === "INVALID_INPUT"
@@ -221,8 +248,10 @@ function AddTriggerDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title={t("triggers.dialog.title")}
-      description={t("triggers.dialog.description")}
+      title={editing ? t("triggers.dialog.editTitle") : t("triggers.dialog.title")}
+      description={
+        editing ? t("triggers.dialog.editDescription") : t("triggers.dialog.description")
+      }
       size="md"
       footer={
         <>
@@ -234,23 +263,25 @@ function AddTriggerDialog({
             variant="primary"
             busy={busy}
             form="add-trigger-form"
-            disabled={workflows.length === 0}
+            disabled={!editing && workflows.length === 0}
           >
-            {t("triggers.dialog.create")}
+            {editing ? t("triggers.dialog.save") : t("triggers.dialog.create")}
           </Button>
         </>
       }
     >
       <form id="add-trigger-form" className="stack" onSubmit={submit} noValidate>
-        <Segmented
-          label={t("triggers.form.startsWhen")}
-          value={d.kind}
-          onChange={(v) => set("kind", v)}
-          options={[
-            { value: "cron", label: t("triggers.form.kindCron") },
-            { value: "webhook", label: t("triggers.form.kindWebhook") },
-          ]}
-        />
+        {!editing ? (
+          <Segmented
+            label={t("triggers.form.startsWhen")}
+            value={d.kind}
+            onChange={(v) => set("kind", v)}
+            options={[
+              { value: "cron", label: t("triggers.form.kindCron") },
+              { value: "webhook", label: t("triggers.form.kindWebhook") },
+            ]}
+          />
+        ) : null}
         <FieldRow label={t("triggers.form.name")} htmlFor="t-name" error={issues.name} required>
           <TextInput
             id="t-name"
@@ -259,26 +290,28 @@ function AddTriggerDialog({
             placeholder={t("triggers.form.namePlaceholder")}
           />
         </FieldRow>
-        <FieldRow
-          label={t("triggers.form.workflow")}
-          htmlFor="t-workflow"
-          error={issues.workflow}
-          required
-        >
-          <select
-            id="t-workflow"
-            className="input"
-            value={d.workflow}
-            onChange={(e) => set("workflow", e.target.value)}
+        {!editing ? (
+          <FieldRow
+            label={t("triggers.form.workflow")}
+            htmlFor="t-workflow"
+            error={issues.workflow}
+            required
           >
-            <option value="">{t("triggers.form.chooseWorkflow")}</option>
-            {workflows.map((w) => (
-              <option key={w.name} value={w.name}>
-                {workflowLabel(w.name)}
-              </option>
-            ))}
-          </select>
-        </FieldRow>
+            <select
+              id="t-workflow"
+              className="input"
+              value={d.workflow}
+              onChange={(e) => set("workflow", e.target.value)}
+            >
+              <option value="">{t("triggers.form.chooseWorkflow")}</option>
+              {workflows.map((w) => (
+                <option key={w.name} value={w.name}>
+                  {workflowLabel(w.name)}
+                </option>
+              ))}
+            </select>
+          </FieldRow>
+        ) : null}
         {d.kind === "cron" ? (
           <>
             <div className="grid-2">
@@ -406,6 +439,7 @@ export function TriggersPage() {
     return { triggers: t.triggers, workflows: w.workflows };
   }, []);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<TriggerInfo | null>(null);
   const [runningNow, setRunningNow] = useState<TriggerInfo | null>(null);
   const [rotating, setRotating] = useState<TriggerInfo | null>(null);
   const [removing, setRemoving] = useState<TriggerInfo | null>(null);
@@ -496,6 +530,7 @@ export function TriggersPage() {
                   key={t.id}
                   trig={t}
                   onChanged={update}
+                  onEdit={() => setEditing(t)}
                   onRunNow={() => setRunningNow(t)}
                   onRotate={() => setRotating(t)}
                   onRemove={() => setRemoving(t)}
@@ -505,21 +540,33 @@ export function TriggersPage() {
           )}
         </Card>
       )}
-      <AddTriggerDialog
-        open={adding}
+      <TriggerFormDialog
+        open={adding || editing !== null}
+        editing={editing}
         workflows={data.data?.workflows ?? []}
-        onClose={() => setAdding(false)}
-        onAdded={(trig, s) => {
+        onClose={() => {
           setAdding(false);
-          toast.ok(t("triggers.page.created", { name: trig.name }));
-          void data.reload();
-          if (trig.kind === "webhook" || trig.callback?.type === "webhook")
-            setSecret({ name: trig.name, secret: s, url: trig.webhook_url });
+          setEditing(null);
+        }}
+        onSaved={(trig, s) => {
+          const wasEditing = editing !== null;
+          setAdding(false);
+          setEditing(null);
+          if (wasEditing) {
+            update(trig);
+            toast.ok(t("triggers.page.updated", { name: trig.name }));
+          } else {
+            toast.ok(t("triggers.page.created", { name: trig.name }));
+            void data.reload();
+            if (s && (trig.kind === "webhook" || trig.callback?.type === "webhook"))
+              setSecret({ name: trig.name, secret: s, url: trig.webhook_url });
+          }
         }}
       />
       <Dialog
         open={!!secret}
         onClose={() => setSecret(null)}
+        dismissable={false}
         title={t("triggers.secret.title", {
           name: secret?.name ?? t("triggers.secret.fallbackName"),
         })}

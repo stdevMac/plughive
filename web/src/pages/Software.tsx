@@ -2,11 +2,12 @@
 // What is installed, install or remove what plughive manages, and approve an
 // install an agent asked for (`/software?install=<id>`): size and license are
 // shown before anything downloads.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Dialog } from "../components/Dialog";
 import { GoalPicker, GoalPlan } from "../components/GoalPlan";
 import { Icon } from "../components/Icon";
 import { JobProgress } from "../components/JobProgress";
+import { IntegrationsTabs } from "../components/SectionTabs";
 import { useToast } from "../components/Toast";
 import {
   Badge,
@@ -34,6 +35,7 @@ import {
   methodLabel,
   sizeLabel,
   softwareState,
+  softwareTagLabel,
   softwareTags,
   sortSoftware,
 } from "../lib/software";
@@ -238,7 +240,9 @@ export function SoftwarePage() {
     [],
   );
   const [jobs, setJobs] = useState<Record<string, JobView>>({});
+  const fetchedJobs = useRef<Set<string>>(new Set());
   const [dialog, setDialog] = useState<{ id: string; asked: boolean } | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<SoftwareView | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [tag, setTag] = useState("all");
   const [goal, setGoal] = useState<GoalInfo | null>(null);
@@ -250,10 +254,11 @@ export function SoftwarePage() {
     if (asked) setDialog({ id: asked, asked: true });
   }, [asked]);
 
-  // Jobs that were already running when the page opened.
+  // Jobs that were already running when the page opened (fetch each job_id at most once).
   useEffect(() => {
     for (const s of list.data ?? []) {
-      if (s.job_id && !jobs[s.id]) {
+      if (s.job_id && !fetchedJobs.current.has(s.job_id)) {
+        fetchedJobs.current.add(s.job_id);
         const id = s.id;
         void api
           .get<{ job: JobView }>(`/api/jobs/${encodeURIComponent(s.job_id)}`)
@@ -261,7 +266,7 @@ export function SoftwarePage() {
           .catch(() => undefined);
       }
     }
-  }, [list.data, jobs]);
+  }, [list.data]);
 
   useEvent("job", (job) => {
     const entry = Object.entries(jobs).find(([, j]) => j.job_id === job.job_id);
@@ -316,6 +321,7 @@ export function SoftwarePage() {
     try {
       await api.post(`/api/software/${encodeURIComponent(s.id)}/uninstall`);
       toast.ok(t("software.removedToast", { name: s.name }));
+      setConfirmRemove(null);
       setJobs((j) => {
         const { [s.id]: _gone, ...rest } = j;
         return rest;
@@ -337,6 +343,7 @@ export function SoftwarePage() {
 
   return (
     <>
+      <IntegrationsTabs />
       <PageHeader
         title={t("software.title")}
         description={t("software.description")}
@@ -358,7 +365,16 @@ export function SoftwarePage() {
       <Card title={t("software.goalTitle")}>
         <p className="small muted">{t("software.goalHint")}</p>
         <GoalPicker value={goal?.id ?? null} onPick={setGoal} />
-        {goal ? <GoalPlan goal={goal.id} version={planVersion} /> : null}
+        {goal ? (
+          <GoalPlan
+            goal={goal.id}
+            version={planVersion}
+            onChanged={() => {
+              void list.reload();
+              setPlanVersion((v) => v + 1);
+            }}
+          />
+        ) : null}
       </Card>
       <Card title={t("software.programs")}>
         {tags.length > 1 ? (
@@ -369,7 +385,7 @@ export function SoftwarePage() {
               onChange={setTag}
               options={[
                 { value: "all", label: t("software.showAll") },
-                ...tags.map((t) => ({ value: t, label: t[0]?.toUpperCase() + t.slice(1) })),
+                ...tags.map((tg) => ({ value: tg, label: softwareTagLabel(tg) })),
               ]}
             />
           </div>
@@ -389,12 +405,35 @@ export function SoftwarePage() {
                 job={jobs[s.id]}
                 removing={removing === s.id}
                 onInstall={() => setDialog({ id: s.id, asked: false })}
-                onRemove={() => remove(s)}
+                onRemove={() => setConfirmRemove(s)}
               />
             ))}
           </ul>
         )}
       </Card>
+      <Dialog
+        open={!!confirmRemove}
+        onClose={() => setConfirmRemove(null)}
+        title={t("software.removeDialog.title", { name: confirmRemove?.name ?? "" })}
+        size="sm"
+        role="alertdialog"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setConfirmRemove(null)} data-autofocus>
+              {t("software.removeDialog.keep")}
+            </Button>
+            <Button
+              variant="danger"
+              busy={confirmRemove !== null && removing === confirmRemove.id}
+              onClick={() => confirmRemove && void remove(confirmRemove)}
+            >
+              {t("software.removeDialog.confirm")}
+            </Button>
+          </>
+        }
+      >
+        <p>{t("software.removeDialog.body")}</p>
+      </Dialog>
       {dialog && dialogItem ? (
         <InstallDialog
           item={dialogItem}

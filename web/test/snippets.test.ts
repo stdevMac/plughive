@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { MCP_REMOTE_PACKAGE, connectSnippets } from "../src/lib/snippets";
+import {
+  MCP_REMOTE_PACKAGE,
+  connectSnippets,
+  cursorInstallUrl,
+  vscodeInstallUrl,
+} from "../src/lib/snippets";
 
 describe("connectSnippets", () => {
   it("pins the mcp-remote release in the Claude Desktop snippet", () => {
@@ -69,5 +74,33 @@ describe("connectSnippets quoting (D-M14)", () => {
     expect(yaml).toContain(`  ${JSON.stringify(nastyName)}:`);
     expect(yaml).toContain(`    url: ${JSON.stringify(nastyUrl)}`);
     expect(yaml).not.toContain("\ninjected: true");
+  });
+
+  it("includes all 11 clients plus other and safe cursor/vscode install links", () => {
+    const snippets = connectSnippets("http://127.0.0.1:7777/mcp", true);
+    const ids = snippets.map((s) => s.id);
+    expect(ids).toEqual(
+      expect.arrayContaining([
+        "claude-code",
+        "claude-desktop",
+        "cursor",
+        "vscode",
+        "windsurf",
+        "zed",
+        "codex",
+        "opencode",
+        "gemini-cli",
+        "antigravity",
+        "hermes",
+        "other",
+      ]),
+    );
+    const cursorLink = cursorInstallUrl("http://127.0.0.1:7777/mcp", true);
+    expect(cursorLink.startsWith("cursor://anysphere.cursor-deeplink/mcp/install?")).toBe(true);
+    expect(cursorLink).not.toContain("<your access key>");
+
+    const vscodeLink = vscodeInstallUrl("http://127.0.0.1:7777/mcp", true);
+    expect(vscodeLink.startsWith("vscode:mcp/install?")).toBe(true);
+    expect(decodeURIComponent(vscodeLink)).toContain("PLUGHIVE_ACCESS_KEY");
   });
 });

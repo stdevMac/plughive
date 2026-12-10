@@ -1,4 +1,5 @@
 // Tests assert English text whatever the machine's language is.
-import { setLocale } from "../src/i18n";
+import { availableLocales, ensureLocale, setLocale } from "../src/i18n";
 
+await Promise.all(availableLocales().map((l) => ensureLocale(l.code)));
 setLocale("en");

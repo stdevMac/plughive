@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { daySeries, niceMax, providerTotals, sinceFor } from "../src/lib/usage";
+import {
+  daySeries,
+  niceMax,
+  providerTotals,
+  sinceFor,
+  usageToCsv,
+  usageToJson,
+} from "../src/lib/usage";
 
 const NOW = Date.parse("2026-03-10T15:30:00Z");
 
@@ -50,5 +57,39 @@ describe("usage helpers", () => {
     expect(niceMax(7)).toBe(10);
     expect(niceMax(13)).toBe(20);
     expect(niceMax(200)).toBe(200);
+  });
+
+  it("exports usage and call log events to CSV (formula-safe) and JSON", () => {
+    const resp = {
+      since: "2026-03-04T00:00:00.000Z",
+      summary: {
+        total_calls: 6,
+        ok_calls: 5,
+        error_calls: 1,
+        fallback_calls: 0,
+        total_cost_usd: 1.4,
+        by_tool: [],
+        by_vendor: [],
+        rate_limits: [],
+      },
+      by_profile: [{ profile: "default", calls: 6, errors: 1, cost_usd: 1.4 }],
+      by_provider_day: rows,
+    };
+    const dailyCsv = usageToCsv(resp);
+    expect(dailyCsv.split("\n")[0]).toBe("day,provider,calls,errors,cost_usd");
+    const eventCsv = usageToCsv(resp, [
+      {
+        at: "2026-03-10T10:00:00Z",
+        tool: "=cmd",
+        provider: "fal",
+        profile: "default",
+        status: "ok",
+        duration_ms: 420,
+        cost_usd: 0.05,
+      },
+    ]);
+    expect(eventCsv).toContain("'=cmd");
+    const parsed = JSON.parse(usageToJson(resp));
+    expect(parsed.by_profile).toHaveLength(1);
   });
 });

@@ -20,6 +20,32 @@
     "twoAgents": "{first} and {second} are connected.",
     "manyAgents": "{first}, {second} and {more} more are connected."
   },
+  "manualSetup": "Manual setup",
+  "oneClick": {
+    "listLabel": "Detected AI clients",
+    "connect": "Connect",
+    "disconnect": "Disconnect",
+    "statusConnected": "Connected",
+    "statusDetected": "Detected",
+    "restartHint": "Restart or reload {label} to pick up PlugHive.",
+    "connected": "Connected {label}.",
+    "connectedRestart": "Connected {label}. Restart it to load PlugHive.",
+    "disconnected": "Disconnected {label}.",
+    "showOther": "Show {count} other clients",
+    "hideOther": "Show detected clients only",
+    "keyEnvHint": "This daemon requires an access key. Make sure {envVar} is set in your client's environment."
+  },
+  "deeplink": {
+    "install": "1-click install",
+    "openIn": "Install in {label}"
+  },
+  "troubleshoot": {
+    "summary": "Not connecting yet? Quick checks",
+    "restart": "Fully quit and reopen (or reload MCP servers in) your client after connecting.",
+    "endpoint": "Confirm your client is configured to use the Streamable HTTP endpoint shown above.",
+    "endpointWithUrl": "Confirm your client points to {url} using Streamable HTTP.",
+    "accessKey": "Verify the Authorization: Bearer header matches your daemon's access key."
+  },
   "snippets": {
     "claudeCode": {
       "where": "Run in a terminal"

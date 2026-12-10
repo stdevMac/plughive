@@ -10,6 +10,7 @@
     "emptyStrong": "Nuevo disparador",
     "emptyAfter": " para ejecutar un flujo de trabajo cada mañana, o cada vez que se envíe un formulario.",
     "created": "{name} creado.",
+    "updated": "{name} actualizado.",
     "deleted": "{name} eliminado."
   },
   "row": {
@@ -23,6 +24,7 @@
     "webhookCallback": "un webhook",
     "webhookAddressFor": "Dirección del webhook de {name}",
     "runNow": "Ejecutar ahora",
+    "edit": "Editar",
     "newSecret": "Nuevo secreto",
     "delete": "Eliminar",
     "deleteFor": "Eliminar {name}",
@@ -35,9 +37,12 @@
   },
   "dialog": {
     "title": "Nuevo disparador",
+    "editTitle": "Editar disparador",
     "description": "Inicia un flujo de trabajo con una programación o desde otro servicio, como un trabajo en segundo plano.",
+    "editDescription": "Actualiza este disparador sin cambiar su dirección de webhook ni su secreto de firma.",
     "cancel": "Cancelar",
-    "create": "Crear disparador"
+    "create": "Crear disparador",
+    "save": "Guardar cambios"
   },
   "form": {
     "startsWhen": "Empieza cuando",

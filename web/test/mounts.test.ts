@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { type MountStatusView, NEEDS_SIGN_IN, mountState, needsSignIn } from "../src/lib/mounts";
+import { addKeptMount, shortToolName } from "../src/components/SmartMounts";
+import {
+  EMPTY_MOUNT,
+  type MountStatusView,
+  NEEDS_SIGN_IN,
+  mountBody,
+  mountState,
+  needsSignIn,
+} from "../src/lib/mounts";
+import { isTauriWebview, safeOAuthUrl } from "../src/lib/oauth";
 
 const base: MountStatusView = { enabled: true, connected: true, error: null, secrets: [] };
 
@@ -55,5 +64,37 @@ describe("mountState", () => {
       text: "Signed in",
       tone: "neutral",
     });
+  });
+
+  it("supports auth: oauth in mountBody", () => {
+    expect(
+      mountBody({
+        ...EMPTY_MOUNT,
+        name: "My App",
+        url: "https://mcp.example.com/sse",
+        auth: "oauth",
+      }),
+    ).toEqual({
+      id: "my-app",
+      transport: "http",
+      prefix: "my_app",
+      name: "My App",
+      url: "https://mcp.example.com/sse",
+      auth: "oauth",
+    });
+  });
+
+  it("handles SmartMounts shortToolName without __ and deduplicates keep list", () => {
+    expect(shortToolName("linear__create_issue")).toBe("create_issue");
+    expect(shortToolName("search")).toBe("search");
+    expect(addKeptMount(["a", "b"], "b")).toEqual(["a", "b"]);
+    expect(addKeptMount(["a"], "b")).toEqual(["a", "b"]);
+  });
+
+  it("gates OAuth redirect to Tauri webview and validates http(s) URLs", () => {
+    expect(isTauriWebview({}, "Mozilla/5.0")).toBe(false);
+    expect(isTauriWebview({ __TAURI_INTERNALS__: {} }, "Mozilla/5.0")).toBe(true);
+    expect(safeOAuthUrl("https://auth.example.com/oauth")).toBe("https://auth.example.com/oauth");
+    expect(safeOAuthUrl("javascript:alert(1)")).toBeNull();
   });
 });

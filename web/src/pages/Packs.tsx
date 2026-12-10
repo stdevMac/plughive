@@ -4,6 +4,7 @@ import { Dialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { SchemaForm } from "../components/SchemaForm";
 import { SecretEditor } from "../components/SecretEditor";
+import { IntegrationsTabs } from "../components/SectionTabs";
 import { storageState } from "../components/StorageNote";
 import { useToast } from "../components/Toast";
 import {
@@ -22,13 +23,14 @@ import { t } from "../i18n";
 import { ApiError, api, errorMessage } from "../lib/api";
 import { useApp } from "../lib/app-context";
 import { capabilityLabel } from "../lib/capabilities";
-import { useEvent } from "../lib/events";
+import { useEvent, useEventReconnect } from "../lib/events";
 import { displayName } from "../lib/format";
 import { useDocumentTitle, useResource } from "../lib/hooks";
 import {
   describePermissions,
   initialConsentGrants,
   isBundled,
+  isLabsPack,
   packStateLabel,
   toggleConsentGrant,
 } from "../lib/packs";
@@ -610,6 +612,10 @@ export function PacksPage() {
     );
   });
 
+  useEventReconnect(() => {
+    void data.reload();
+  });
+
   const onlyMissing = wantsMissing;
   const missingPacks = useMemo(
     () =>
@@ -645,9 +651,68 @@ export function PacksPage() {
     (wantsMissing && missingPacks.size === 0 ? firstKeyPack?.id : undefined) ??
     packs[0]?.id;
   const selected = data.data?.packs.find((p) => p.id === selectedId) ?? packs[0];
+  const corePacks = useMemo(() => packs.filter((p) => !isLabsPack(p)), [packs]);
+  const labsPacks = useMemo(() => packs.filter((p) => isLabsPack(p)), [packs]);
+  const [labsOpen, setLabsOpen] = useState(false);
+  const showLabs = labsOpen || search.trim().length > 0 || (!!selected && isLabsPack(selected));
+
+  const renderPackItem = (p: PackStatus) => {
+    const st = packStateLabel(p);
+    const needsKey = (data.data?.secrets ?? []).some(
+      (s) => s.pack === p.id && s.required && !s.present,
+    );
+    const isSel = p.id === selected?.id;
+    return (
+      <li key={p.id}>
+        <button
+          type="button"
+          className={`pack-item ${isSel ? "pack-item-on" : ""}`}
+          aria-current={isSel ? "true" : undefined}
+          onClick={() => {
+            setQuery({ pack: p.id, key: null });
+            // Stacked layout on a phone: bring the details into view.
+            if (window.matchMedia("(max-width: 700px)").matches)
+              requestAnimationFrame(() => {
+                const top = document.querySelector(".detail")?.getBoundingClientRect().top;
+                const bar = document.querySelector(".topbar")?.getBoundingClientRect().height ?? 0;
+                if (top !== undefined) window.scrollBy({ top: top - bar - 12 });
+              });
+          }}
+        >
+          <span className="pack-item-main">
+            <span className="pack-item-name" title={p.name || displayName(p.id)}>
+              {p.name || displayName(p.id)}
+            </span>
+            <span className="pack-item-meta">
+              {p.tools.length === 0 && p.providers.length > 0
+                ? t("packs.page.serviceCount", {
+                    count: new Set(p.providers.map((x) => x.split(":")[0])).size,
+                  })
+                : t("packs.page.toolCount", { count: p.tools.length })}
+              {!isBundled(p) ? t("packs.page.yourPackSuffix") : ""}
+            </span>
+          </span>
+          <span className="pack-item-badges">
+            {p.enabled && needsKey ? (
+              <Badge tone="warn" dot>
+                {t("packs.page.needsKey")}
+              </Badge>
+            ) : null}
+            {/* "On" is the normal state and needs no badge; only show what differs. */}
+            {p.enabled && p.state === "loaded" ? null : (
+              <Badge tone={st.tone} dot>
+                {st.text}
+              </Badge>
+            )}
+          </span>
+        </button>
+      </li>
+    );
+  };
 
   return (
     <>
+      <IntegrationsTabs />
       <PageHeader title={t("packs.page.title")} description={t("packs.page.description")} />
       {data.loading && !data.data ? (
         <Loading lines={8} />
@@ -665,11 +730,7 @@ export function PacksPage() {
             {missingPacks.size > 0 ? (
               <InlineAlert tone="warn">
                 <span className="alert-row">
-                  <span>
-                    {t("packs.page.missingCount", { count: missingPacks.size })} that{" "}
-                    {t("packs.page.missingVerb", { count: missingPacks.size })} on still{" "}
-                    {t("packs.page.missingSuffix", { count: missingPacks.size })}.
-                  </span>
+                  <span>{t("packs.page.missingBanner", { count: missingPacks.size })}</span>
                   <Button
                     size="sm"
                     aria-pressed={onlyMissing}
@@ -685,65 +746,36 @@ export function PacksPage() {
                 {t("packs.page.noMatchHint")}
               </EmptyState>
             ) : (
-              <ul className="pack-list" aria-label={t("packs.page.listLabel")}>
-                {packs.map((p) => {
-                  const st = packStateLabel(p);
-                  const needsKey = (data.data?.secrets ?? []).some(
-                    (s) => s.pack === p.id && s.required && !s.present,
-                  );
-                  const isSel = p.id === selected?.id;
-                  return (
-                    <li key={p.id}>
-                      <button
-                        type="button"
-                        className={`pack-item ${isSel ? "pack-item-on" : ""}`}
-                        aria-current={isSel ? "true" : undefined}
-                        onClick={() => {
-                          setQuery({ pack: p.id, key: null });
-                          // Stacked layout on a phone: bring the details into view.
-                          if (window.matchMedia("(max-width: 700px)").matches)
-                            requestAnimationFrame(() => {
-                              const top = document
-                                .querySelector(".detail")
-                                ?.getBoundingClientRect().top;
-                              const bar =
-                                document.querySelector(".topbar")?.getBoundingClientRect().height ??
-                                0;
-                              if (top !== undefined) window.scrollBy({ top: top - bar - 12 });
-                            });
-                        }}
-                      >
-                        <span className="pack-item-main">
-                          <span className="pack-item-name" title={p.name || displayName(p.id)}>
-                            {p.name || displayName(p.id)}
-                          </span>
-                          <span className="pack-item-meta">
-                            {p.tools.length === 0 && p.providers.length > 0
-                              ? t("packs.page.serviceCount", {
-                                  count: new Set(p.providers.map((x) => x.split(":")[0])).size,
-                                })
-                              : t("packs.page.toolCount", { count: p.tools.length })}
-                            {!isBundled(p) ? t("packs.page.yourPackSuffix") : ""}
-                          </span>
-                        </span>
-                        <span className="pack-item-badges">
-                          {p.enabled && needsKey ? (
-                            <Badge tone="warn" dot>
-                              {t("packs.page.needsKey")}
-                            </Badge>
-                          ) : null}
-                          {/* "On" is the normal state and needs no badge; only show what differs. */}
-                          {p.enabled && p.state === "loaded" ? null : (
-                            <Badge tone={st.tone} dot>
-                              {st.text}
-                            </Badge>
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
+              <>
+                {corePacks.length > 0 ? (
+                  <div className="pack-group">
+                    {labsPacks.length > 0 ? (
+                      <div className="pack-group-label">{t("packs.page.groupCore")}</div>
+                    ) : null}
+                    <ul className="pack-list" aria-label={t("packs.page.listLabel")}>
+                      {corePacks.map(renderPackItem)}
+                    </ul>
+                  </div>
+                ) : null}
+                {labsPacks.length > 0 ? (
+                  <div className="pack-group pack-group-labs">
+                    <button
+                      type="button"
+                      className="pack-group-toggle"
+                      aria-expanded={showLabs}
+                      onClick={() => setLabsOpen((v) => !v)}
+                    >
+                      <Icon name={showLabs ? "chevronDown" : "chevronRight"} size={12} />
+                      <span>{t("packs.page.groupLabs", { count: labsPacks.length })}</span>
+                    </button>
+                    {showLabs ? (
+                      <ul className="pack-list" aria-label={t("packs.page.groupLabsAria")}>
+                        {labsPacks.map(renderPackItem)}
+                      </ul>
+                    ) : null}
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
           <div className="detail">

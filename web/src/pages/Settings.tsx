@@ -187,7 +187,7 @@ export function SettingsPage() {
                         const svc = info.secrets_keychain_service;
                         return svc && svc !== "plughive" ? (
                           <span key="k">
-                            {label} (service <code>{svc}</code>)
+                            {label} ({t("settings.server.keychainService")} <code>{svc}</code>)
                           </span>
                         ) : (
                           label

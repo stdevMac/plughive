@@ -2,11 +2,16 @@ import { describe, expect, it } from "vitest";
 import {
   agentNames,
   agentSummary,
+  configuredPackIds,
   doneCount,
   firstOpen,
   goalSummary,
+  hasAnyConfiguredProvider,
   keySummary,
   makesImages,
+  providersForGoal,
+  signedInMountNames,
+  starterPrompts,
   suggestTool,
   toggleOpen,
 } from "../src/lib/onboarding";
@@ -86,5 +91,87 @@ describe("first-run checklist", () => {
     expect(toggleOpen(null, "fal")).toBe("fal");
     expect(toggleOpen("fal", "fal")).toBeNull();
     expect(toggleOpen("fal", "gemini")).toBe("gemini");
+  });
+
+  it("counts any pack secret or signed-in OAuth mount as configured (not just legacy media packs)", () => {
+    expect(hasAnyConfiguredProvider([], [])).toBe(false);
+    expect(hasAnyConfiguredProvider([{ present: true }], [])).toBe(true);
+    expect(hasAnyConfiguredProvider([], [{ oauth: { signedIn: true, pending: false } }])).toBe(
+      true,
+    );
+    expect(
+      signedInMountNames([
+        { name: "Linear", oauth: { signedIn: true, pending: false } },
+        { name: "GitHub", oauth: { signedIn: false, pending: false } },
+      ]),
+    ).toEqual(["Linear"]);
+    expect(
+      configuredPackIds(
+        [
+          { id: "web", enabled: true, state: "loaded" },
+          { id: "resend", enabled: true, state: "loaded" },
+          { id: "disabled-pack", enabled: false, state: "disabled" },
+        ],
+        [
+          { pack: "web", required: false, present: true },
+          { pack: "resend", required: true, present: true },
+          { pack: "disabled-pack", required: true, present: true },
+        ],
+      ),
+    ).toEqual(["web", "resend"]);
+  });
+
+  it("derives Step 3 providers dynamically from the chosen goal plan", () => {
+    const fallback = [
+      { id: "openrouter", blurb: "fallback" },
+      { id: "local", blurb: "local tools" },
+    ];
+    expect(providersForGoal(null, fallback)).toEqual(fallback);
+    const derived = providersForGoal(
+      {
+        goal: "research",
+        title: "Research the web",
+        summary: "Search",
+        ready: false,
+        next: [],
+        steps: [
+          {
+            need: "Search the web",
+            optional: false,
+            done: false,
+            done_by: null,
+            options: [
+              {
+                needs: "key",
+                id: "FIRECRAWL_API_KEY",
+                pack: "web",
+                name: "Firecrawl",
+                why: "Scrape and search pages",
+                cost_hint: "free tier",
+                local: false,
+                how: { text: "" },
+                step: "Search",
+              },
+            ],
+          },
+        ],
+      },
+      fallback,
+    );
+    expect(derived.map((p) => p.id)).toEqual(["web", "local"]);
+    expect(derived[0]?.blurb).toBe("Scrape and search pages");
+  });
+
+  it("builds tailored copyable starter prompts including zero-key options", () => {
+    const prompts = starterPrompts({
+      goalId: "research",
+      goalTitle: "Research the web",
+      readyPackIds: ["web"],
+      mounts: [{ id: "mounts:deepwiki", mountId: "deepwiki", name: "DeepWiki", enabled: true }],
+      software: [{ id: "ffmpeg", name: "FFmpeg", installed: true }],
+    });
+    expect(prompts.length).toBeGreaterThanOrEqual(3);
+    expect(prompts.some((p) => p.id === "goal")).toBe(true);
+    expect(prompts.some((p) => p.id === "deepwiki")).toBe(true);
   });
 });
